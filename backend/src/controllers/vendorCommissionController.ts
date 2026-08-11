@@ -39,12 +39,50 @@ interface SheetRow {
     soldQuantity: number;
     salesValue: number;
     availableQuantity: number;
+    // The slice of the vendor's day expenses this vegetable carries.
+    vehicleRent: number;
+    labourCost: number;
+    otherExpenses: number;
+    totalExpenses: number;
+    // What the vegetable earned once its expenses are off — commission is charged on this.
     totalAmount: number;
+    // Rate set on the vendor's purchase order for the day.
+    commissionPercent: number;
     commission: number;
     note: string;
     updatedByName: string;
     isSaved: boolean;
+    // Whether the saved snapshot still agrees with the figures worked out above.
+    isUpToDate: boolean;
 }
+
+// Rent, labour and other costs are booked once per delivery, not per vegetable, so they ride
+// alongside the sheet as a vendor-level block as well as being spread over the rows.
+interface VendorExpenses {
+    vendorId: string;
+    vehicleRent: number;
+    labourCost: number;
+    otherExpenses: number;
+    totalExpenses: number;
+    // Rate carried over from the day's purchase orders — every row of the vendor uses it.
+    commissionPercent: number;
+}
+
+const roundMoney = (value: number) => Math.round(value * 100) / 100;
+
+// A delivery's costs are booked once for the whole gadi, so each vegetable on it carries the
+// share its sales earned; with nothing sold yet there is no sales split to go on and the cost
+// is spread evenly instead. The last share absorbs the rounding drift so the parts always add
+// back up to exactly what was booked.
+const allocate = (amount: number, weights: number[]) => {
+    if (!weights.length) return [];
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const shares = weights.map((weight) =>
+        roundMoney(total > 0 ? (amount * weight) / total : amount / weights.length));
+    const drift = roundMoney(amount - shares.reduce((sum, share) => sum + share, 0));
+    shares[shares.length - 1] = roundMoney(shares[shares.length - 1] + drift);
+    return shares;
+};
 
 // One physical sale of a vendor's vegetable — the detail report breaks the sheet down to these.
 interface SaleLine {
@@ -96,15 +134,25 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
                 soldQuantity: 0,
                 salesValue: 0,
                 availableQuantity: 0,
+                vehicleRent: 0,
+                labourCost: 0,
+                otherExpenses: 0,
+                totalExpenses: 0,
                 totalAmount: 0,
+                commissionPercent: 0,
                 commission: 0,
                 note: '',
                 updatedByName: '',
                 isSaved: false,
+                isUpToDate: false,
             };
             rows.set(key, row);
             return row;
         };
+
+        const expensesByVendor = new Map<string, VendorExpenses>();
+        // The rate can change between two deliveries of the same day; the latest order wins.
+        const rateSetAt = new Map<string, number>();
 
         orders.forEach((order) => {
             const vendorId = order.vendorId?.toString();
@@ -112,6 +160,26 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
             order.items.forEach((item) => {
                 ensureRow(vendorId, item.productId, item.productName).broughtQuantity += Number(item.quantity) || 0;
             });
+
+            const expenses = expensesByVendor.get(vendorId) || {
+                vendorId,
+                vehicleRent: 0,
+                labourCost: 0,
+                otherExpenses: 0,
+                totalExpenses: 0,
+                commissionPercent: 0,
+            };
+            expenses.vehicleRent += Number(order.vehicleRent) || 0;
+            expenses.labourCost += Number(order.labourCost) || 0;
+            expenses.otherExpenses += Number(order.otherExpenses) || 0;
+            expenses.totalExpenses = expenses.vehicleRent + expenses.labourCost + expenses.otherExpenses;
+
+            const orderedAt = new Date((order as { createdAt?: Date }).createdAt ?? 0).getTime();
+            if (orderedAt >= (rateSetAt.get(vendorId) ?? -1)) {
+                expenses.commissionPercent = Number(order.commissionPercent) || 0;
+                rateSetAt.set(vendorId, orderedAt);
+            }
+            expensesByVendor.set(vendorId, expenses);
         });
 
         const saleLines: SaleLine[] = [];
@@ -143,17 +211,24 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
 
         saleLines.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
 
-        // A saved commission must survive even if the underlying order was later edited away,
-        // otherwise the amount the user typed silently disappears from the sheet.
+        // Every figure on the sheet is worked out from the day's orders and sales, so a saved
+        // entry is a snapshot of what those figures were when someone last signed the row off
+        // rather than the source of them. It still has to keep its row alive: a row whose order
+        // was later edited away would otherwise vanish along with the record of it.
+        const snapshots = new Map<string, { totalAmount: number; commissionPercent: number; commission: number }>();
+
         saved.forEach((entry) => {
             const vendorId = entry.vendorId.toString();
             if (!vendorsById.has(vendorId)) return;
             const row = ensureRow(vendorId, entry.productId, entry.productId);
-            row.totalAmount = Number(entry.totalAmount) || 0;
-            row.commission = Number(entry.commission) || 0;
             row.note = entry.note || '';
             row.updatedByName = entry.updatedByName || '';
             row.isSaved = true;
+            snapshots.set(rowKey(vendorId, entry.productId), {
+                totalAmount: Number(entry.totalAmount) || 0,
+                commissionPercent: Number(entry.commissionPercent) || 0,
+                commission: Number(entry.commission) || 0,
+            });
         });
 
         stocks.forEach((stock) => {
@@ -178,6 +253,41 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
         const sheet = Array.from(rows.values()).sort((a, b) =>
             a.vendorName.localeCompare(b.vendorName) || a.productName.localeCompare(b.productName));
 
+        // Split each vendor's booked costs over their vegetables, then run the row down to its
+        // net: sales less expenses gives the amount, and the purchase-order rate takes the
+        // commission off that.
+        const rowsByVendor = new Map<string, SheetRow[]>();
+        sheet.forEach((row) => {
+            const bucket = rowsByVendor.get(row.vendorId);
+            if (bucket) bucket.push(row);
+            else rowsByVendor.set(row.vendorId, [row]);
+        });
+
+        rowsByVendor.forEach((vendorRows, vendorId) => {
+            const booked = expensesByVendor.get(vendorId);
+            const weights = vendorRows.map((row) => row.salesValue);
+            const vehicleShares = allocate(booked?.vehicleRent ?? 0, weights);
+            const labourShares = allocate(booked?.labourCost ?? 0, weights);
+            const otherShares = allocate(booked?.otherExpenses ?? 0, weights);
+
+            vendorRows.forEach((row, index) => {
+                const snapshot = snapshots.get(rowKey(row.vendorId, row.productId));
+                row.vehicleRent = vehicleShares[index];
+                row.labourCost = labourShares[index];
+                row.otherExpenses = otherShares[index];
+                row.totalExpenses = roundMoney(row.vehicleRent + row.labourCost + row.otherExpenses);
+                row.totalAmount = roundMoney(row.salesValue - row.totalExpenses);
+                // The rate belongs to the purchase order; a row that outlived its order falls
+                // back to the rate it was last saved with.
+                row.commissionPercent = booked ? booked.commissionPercent : (snapshot?.commissionPercent ?? 0);
+                row.commission = roundMoney((row.totalAmount * row.commissionPercent) / 100);
+                row.isUpToDate = Boolean(snapshot)
+                    && Math.abs(snapshot!.totalAmount - row.totalAmount) < 0.01
+                    && Math.abs(snapshot!.commission - row.commission) < 0.01
+                    && Math.abs(snapshot!.commissionPercent - row.commissionPercent) < 0.01;
+            });
+        });
+
         const totals = sheet.reduce((acc, row) => ({
             broughtQuantity: acc.broughtQuantity + row.broughtQuantity,
             soldQuantity: acc.soldQuantity + row.soldQuantity,
@@ -186,11 +296,22 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
             commission: acc.commission + row.commission,
         }), { broughtQuantity: 0, soldQuantity: 0, salesValue: 0, totalAmount: 0, commission: 0 });
 
+        // Only vendors that made it onto the sheet may bill expenses to it.
+        const vendorsOnSheet = new Set(sheet.map((row) => row.vendorId));
+        const expenses = Array.from(expensesByVendor.values()).filter((entry) => vendorsOnSheet.has(entry.vendorId));
+        const expenseTotals = expenses.reduce((acc, entry) => ({
+            vehicleRent: acc.vehicleRent + entry.vehicleRent,
+            labourCost: acc.labourCost + entry.labourCost,
+            otherExpenses: acc.otherExpenses + entry.otherExpenses,
+            totalExpenses: acc.totalExpenses + entry.totalExpenses,
+        }), { vehicleRent: 0, labourCost: 0, otherExpenses: 0, totalExpenses: 0 });
+
         return res.json({
             date: sheetDate,
             rows: sheet,
             sales: saleLines,
-            totals: { ...totals, vendors: new Set(sheet.map((row) => row.vendorId)).size },
+            expenses,
+            totals: { ...totals, ...expenseTotals, vendors: vendorsOnSheet.size },
         });
     } catch (error: any) {
         return res.status(400).json({ message: error.message || 'Unable to load vendor commission sheet' });
@@ -205,11 +326,19 @@ export const saveVendorCommissionEntry = async (req: AuthRequest, res: Response)
         const productId = String(req.body?.productId || '');
         const totalAmount = Number(req.body?.totalAmount);
         const commission = Number(req.body?.commission);
+        // Both figures are derived from the sheet, but the rate is stored alongside them so an
+        // old row still explains itself after the purchase order's rate is changed.
+        const commissionPercent = req.body?.commissionPercent === undefined || req.body?.commissionPercent === null
+            ? (totalAmount > 0 ? (commission / totalAmount) * 100 : 0)
+            : Number(req.body.commissionPercent);
 
         if (!mongoose.Types.ObjectId.isValid(vendorId)) throw new Error('Select a vendor');
         if (!productId) throw new Error('Select a vegetable');
-        if (!Number.isFinite(totalAmount) || totalAmount < 0) throw new Error('Total amount must be zero or more');
-        if (!Number.isFinite(commission) || commission < 0) throw new Error('Commission must be zero or more');
+        // A gadi whose vegetables have not sold yet costs more than it earned, so the amount and
+        // the commission worked out from it are both legitimately negative.
+        if (!Number.isFinite(totalAmount)) throw new Error('Total amount must be a number');
+        if (!Number.isFinite(commission)) throw new Error('Commission must be a number');
+        if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) throw new Error('Commission percentage must be between 0 and 100');
 
         const vendor = await Vendor.findOne({ _id: vendorId, ...tenant }).lean();
         if (!vendor) throw new Error('Vendor not found');
@@ -219,6 +348,7 @@ export const saveVendorCommissionEntry = async (req: AuthRequest, res: Response)
             {
                 $set: {
                     totalAmount,
+                    commissionPercent,
                     commission,
                     note: String(req.body?.note || '').trim(),
                     updatedByName: req.user!.name,

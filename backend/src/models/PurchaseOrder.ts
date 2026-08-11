@@ -14,6 +14,10 @@ export interface IPurchaseOrder extends Document {
     vehicleNumber: string;
     vehicleRent: number;
     labourCost: number;
+    // Anything the delivery cost beyond gadi and labour — tolls, unloading, packing.
+    otherExpenses: number;
+    // Rate the vendor is charged on their day sheet; the commission screen starts from this.
+    commissionPercent: number;
     paymentStatus: 'paid' | 'unpaid';
     items: IPurchaseOrderItem[];
     grandTotal: number;
@@ -40,6 +44,8 @@ const PurchaseOrderSchema = new Schema<IPurchaseOrder>(
         vehicleNumber: { type: String, default: '', trim: true },
         vehicleRent: { type: Number, required: true, min: 0 },
         labourCost: { type: Number, required: true, min: 0, default: 0 },
+        otherExpenses: { type: Number, required: true, min: 0, default: 0 },
+        commissionPercent: { type: Number, required: true, min: 0, max: 100, default: 0 },
         paymentStatus: { type: String, enum: ['paid', 'unpaid'], required: true, default: 'unpaid' },
         items: { type: [PurchaseOrderItemSchema], required: true, validate: [(items: IPurchaseOrderItem[]) => items.length > 0, 'At least one product is required'] },
         grandTotal: { type: Number, required: true, min: 0 },

@@ -16,11 +16,30 @@ export interface CommissionRow {
     soldQuantity: number;
     salesValue: number;
     availableQuantity: number;
+    /** This vegetable's share of the vendor's day expenses. */
+    vehicleRent: number;
+    labourCost: number;
+    otherExpenses: number;
+    totalExpenses: number;
+    /** Sales value less those expenses — what commission is charged on. */
     totalAmount: number;
+    commissionPercent: number;
     commission: number;
     note: string;
     updatedByName: string;
     isSaved: boolean;
+    /** Whether the saved snapshot still matches the figures above. */
+    isUpToDate: boolean;
+}
+
+/** Rent, labour and other costs booked on the vendor's purchase orders for the sheet day. */
+export interface VendorExpenses {
+    vendorId: string;
+    vehicleRent: number;
+    labourCost: number;
+    otherExpenses: number;
+    totalExpenses: number;
+    commissionPercent: number;
 }
 
 export interface SaleLine {
@@ -38,11 +57,11 @@ export interface SaleLine {
     soldByName: string;
 }
 
-/** A sheet row plus whatever is currently typed into its inputs. */
-export interface VendorGroupRow extends CommissionRow {
-    liveTotalAmount: number;
-    liveCommission: number;
-}
+/**
+ * Every figure on a sheet row is worked out from the day's orders and sales, so a row needs
+ * nothing added to it before it can be printed.
+ */
+export type VendorGroupRow = CommissionRow;
 
 export interface VendorGroup {
     vendorId: string;
@@ -55,7 +74,30 @@ export interface VendorGroup {
     salesValue: number;
     totalAmount: number;
     commission: number;
+    // Day expenses carried in from the vendor's purchase orders.
+    vehicleRent: number;
+    labourCost: number;
+    otherExpenses: number;
+    totalExpenses: number;
+    /** The rate set on the purchase order, which every row of the vendor is charged at. */
+    commissionPercent: number;
 }
+
+/**
+ * What the vendor is actually paid. The day's expenses have already been taken off on the way
+ * to `totalAmount`, so the only thing left to remove is the commission — subtracting them
+ * again here would bill the vendor for the gadi twice.
+ */
+export const netPayableOf = (group: {
+    totalAmount: number;
+    commission: number;
+}) => group.totalAmount - group.commission;
+
+/** Commission as a share of the amount — a blended rate once a vendor has several vegetables. */
+export const percentOfAmount = (commission: number, totalAmount: number) =>
+    (totalAmount > 0 ? Math.round((commission / totalAmount) * 10000) / 100 : 0);
+
+export const formatPercent = (value: number) => `${Number(value.toFixed(2))}%`;
 
 export interface DocumentContext {
     sheetDate: string;
@@ -176,19 +218,21 @@ const htmlMeta = (fields: Array<{ label: string; value: string }>) =>
 // ── Invoice (one vendor, one day) ──────────────────────────────────────────────────────
 
 const INVOICE_COLUMNS = [
-    { label: 'Vegetable', width: 120 },
-    { label: 'Brought', width: 50, align: 'right' as const },
-    { label: 'Sold', width: 45, align: 'right' as const },
-    { label: 'Left', width: 50, align: 'right' as const },
-    { label: 'Sales Value', width: 70, align: 'right' as const },
-    { label: 'Amount', width: 70, align: 'right' as const },
+    { label: 'Vegetable', width: 96 },
+    { label: 'Brought', width: 42, align: 'right' as const },
+    { label: 'Sold', width: 38, align: 'right' as const },
+    { label: 'Left', width: 38, align: 'right' as const },
+    { label: 'Sales Value', width: 62, align: 'right' as const },
+    { label: 'Expenses', width: 56, align: 'right' as const },
+    { label: 'Amount', width: 62, align: 'right' as const },
+    { label: 'Rate', width: 38, align: 'right' as const },
     { label: 'Commission', width: 60, align: 'right' as const },
-    { label: 'Net', width: 50, align: 'right' as const },
+    { label: 'Net', width: 23, align: 'right' as const },
 ];
 
 export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext): DocumentBundle => {
     const { money, sheetDate } = context;
-    const net = group.totalAmount - group.commission;
+    const net = netPayableOf(group);
     const number = invoiceNumber(sheetDate, group.vendorId);
     const title = `Vendor Commission Invoice ${number} — ${displayDate(sheetDate)}`;
 
@@ -198,9 +242,11 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         formatQuantity(row.soldQuantity),
         formatQuantity(row.broughtQuantity - row.soldQuantity),
         money(row.salesValue),
-        money(row.liveTotalAmount),
-        money(row.liveCommission),
-        money(row.liveTotalAmount - row.liveCommission),
+        money(row.totalExpenses),
+        money(row.totalAmount),
+        formatPercent(row.commissionPercent),
+        money(row.commission),
+        money(row.totalAmount - row.commission),
     ]);
 
     const summaryRow = [
@@ -209,7 +255,9 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         formatQuantity(group.soldQuantity),
         formatQuantity(group.broughtQuantity - group.soldQuantity),
         money(group.salesValue),
+        money(group.totalExpenses),
         money(group.totalAmount),
+        formatPercent(group.commissionPercent),
         money(group.commission),
         money(net),
     ];
@@ -218,13 +266,18 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         { label: 'Vendor', value: group.vendorName },
         { label: 'Phone', value: group.vendorPhone || '-' },
         { label: 'Invoice No.', value: number },
-        { label: 'Vegetables', value: String(group.rows.length) },
+        { label: 'Commission Rate', value: formatPercent(group.commissionPercent) },
     ];
 
+    // The expenses come off before the commission is worked out, so they are listed on the way
+    // down to the amount rather than after it.
     const totals = [
         { label: 'Total Sales Value', value: money(group.salesValue) },
+        { label: 'Gadi Rent', value: `- ${money(group.vehicleRent)}` },
+        { label: 'Labour Cost', value: `- ${money(group.labourCost)}` },
+        { label: 'Other Expenses', value: `- ${money(group.otherExpenses)}` },
         { label: 'Total Amount', value: money(group.totalAmount) },
-        { label: 'Commission', value: money(group.commission) },
+        { label: `Commission (${formatPercent(group.commissionPercent)})`, value: `- ${money(group.commission)}` },
         { label: 'Net Payable To Vendor', value: money(net), strong: true },
     ];
 
@@ -240,12 +293,7 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
                 cells,
                 summaryRow,
             ),
-            htmlTotals([
-                { label: 'Total Sales Value', value: money(group.salesValue) },
-                { label: 'Total Amount', value: money(group.totalAmount) },
-                { label: 'Commission', value: money(group.commission) },
-                { label: 'Net Payable To Vendor', value: money(net), grand: true },
-            ]),
+            htmlTotals(totals.map((total) => ({ label: total.label, value: total.value, grand: total.strong }))),
         ].join(''),
     );
 
@@ -254,11 +302,14 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         `Vendor: ${group.vendorName}${group.vendorPhone ? ` (${group.vendorPhone})` : ''}`,
         `Date: ${displayDate(sheetDate)}`,
         '',
-        ...group.rows.map((row) => `- ${row.productName}: sold ${formatQuantity(row.soldQuantity)} of ${formatQuantity(row.broughtQuantity)} = ${money(row.liveTotalAmount)} (commission ${money(row.liveCommission)})`),
+        ...group.rows.map((row) => `- ${row.productName}: sold ${formatQuantity(row.soldQuantity)} of ${formatQuantity(row.broughtQuantity)} = ${money(row.salesValue)} less expenses ${money(row.totalExpenses)} = ${money(row.totalAmount)} (commission ${formatPercent(row.commissionPercent)} = ${money(row.commission)})`),
         '',
         `Total Sales Value: ${money(group.salesValue)}`,
+        `Gadi Rent: -${money(group.vehicleRent)}`,
+        `Labour Cost: -${money(group.labourCost)}`,
+        `Other Expenses: -${money(group.otherExpenses)}`,
         `Total Amount: ${money(group.totalAmount)}`,
-        `Commission: ${money(group.commission)}`,
+        `Commission (${formatPercent(group.commissionPercent)}): -${money(group.commission)}`,
         `Net Payable: ${money(net)}`,
     ].join('\n');
 
@@ -401,14 +452,21 @@ const DETAIL_SALE_COLUMNS = [
 ];
 
 const DETAIL_BREAKDOWN_COLUMNS = [
-    { label: 'Vegetable', width: 120 },
-    { label: 'Brought', width: 55, align: 'right' as const },
-    { label: 'Sold', width: 50, align: 'right' as const },
-    { label: 'Left', width: 50, align: 'right' as const },
-    { label: 'Sales Value', width: 75, align: 'right' as const },
-    { label: 'Amount', width: 70, align: 'right' as const },
-    { label: 'Commission', width: 65, align: 'right' as const },
-    { label: 'Net', width: 30, align: 'right' as const },
+    { label: 'Vegetable', width: 95 },
+    { label: 'Brought', width: 44, align: 'right' as const },
+    { label: 'Sold', width: 40, align: 'right' as const },
+    { label: 'Left', width: 40, align: 'right' as const },
+    { label: 'Sales Value', width: 64, align: 'right' as const },
+    { label: 'Expenses', width: 56, align: 'right' as const },
+    { label: 'Amount', width: 62, align: 'right' as const },
+    { label: 'Rate', width: 38, align: 'right' as const },
+    { label: 'Commission', width: 60, align: 'right' as const },
+    { label: 'Net', width: 16, align: 'right' as const },
+];
+
+const EXPENSE_COLUMNS = [
+    { label: 'Expense', width: 355 },
+    { label: 'Amount', width: 160, align: 'right' as const },
 ];
 
 export const buildDetailReport = (groups: VendorGroup[], context: DocumentContext): DocumentBundle => {
@@ -421,8 +479,12 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
         salesValue: acc.salesValue + group.salesValue,
         totalAmount: acc.totalAmount + group.totalAmount,
         commission: acc.commission + group.commission,
+        vehicleRent: acc.vehicleRent + group.vehicleRent,
+        labourCost: acc.labourCost + group.labourCost,
+        otherExpenses: acc.otherExpenses + group.otherExpenses,
+        totalExpenses: acc.totalExpenses + group.totalExpenses,
         sales: acc.sales + group.sales.length,
-    }), { salesValue: 0, totalAmount: 0, commission: 0, sales: 0 });
+    }), { salesValue: 0, totalAmount: 0, commission: 0, vehicleRent: 0, labourCost: 0, otherExpenses: 0, totalExpenses: 0, sales: 0 });
 
     const meta = [
         { label: 'Sheet Date', value: displayDate(sheetDate) },
@@ -454,9 +516,11 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             formatQuantity(row.soldQuantity),
             formatQuantity(row.broughtQuantity - row.soldQuantity),
             money(row.salesValue),
-            money(row.liveTotalAmount),
-            money(row.liveCommission),
-            money(row.liveTotalAmount - row.liveCommission),
+            money(row.totalExpenses),
+            money(row.totalAmount),
+            formatPercent(row.commissionPercent),
+            money(row.commission),
+            money(row.totalAmount - row.commission),
         ]);
         const breakdownSummary = [
             'Vendor total',
@@ -464,10 +528,19 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             formatQuantity(group.soldQuantity),
             formatQuantity(group.broughtQuantity - group.soldQuantity),
             money(group.salesValue),
+            money(group.totalExpenses),
             money(group.totalAmount),
+            formatPercent(group.commissionPercent),
             money(group.commission),
-            money(group.totalAmount - group.commission),
+            money(netPayableOf(group)),
         ];
+
+        const expenseRows = [
+            ['Gadi rent', money(group.vehicleRent)],
+            ['Labour cost', money(group.labourCost)],
+            ['Other expenses', money(group.otherExpenses)],
+        ];
+        const expenseSummary = ['Total expenses (already deducted from the amount)', money(group.totalExpenses)];
 
         // With one vendor the name is already in the banner, so the section headings drop it.
         const prefix = single ? '' : `${pdfSafeText(group.vendorName)} - `;
@@ -485,6 +558,12 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             rows: breakdownRows,
             summary: breakdownSummary,
         });
+        tables.push({
+            heading: `${prefix}${single ? 'Expenses' : 'expenses'}`,
+            columns: EXPENSE_COLUMNS,
+            rows: expenseRows,
+            summary: expenseSummary,
+        });
 
         htmlSections.push(
             `<h2>${htmlPrefix}${single ? 'Sales' : 'sales'} (${group.sales.length})</h2>`,
@@ -499,14 +578,25 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
                 breakdownRows,
                 breakdownSummary,
             ),
+            `<h2>${htmlPrefix}${single ? 'Expenses' : 'expenses'}</h2>`,
+            htmlTable(
+                EXPENSE_COLUMNS.map((column) => ({ label: column.label, right: column.align === 'right' })),
+                expenseRows,
+                expenseSummary,
+            ),
         );
     });
 
+    // Rates differ between vendors once the report spans the sheet, so the headline rate here
+    // is the blended one rather than any single purchase order's.
     const totals = [
         { label: 'Total Sales Value', value: money(grand.salesValue) },
+        { label: 'Gadi Rent', value: `- ${money(grand.vehicleRent)}` },
+        { label: 'Labour Cost', value: `- ${money(grand.labourCost)}` },
+        { label: 'Other Expenses', value: `- ${money(grand.otherExpenses)}` },
         { label: 'Total Amount', value: money(grand.totalAmount) },
-        { label: 'Total Commission', value: money(grand.commission) },
-        { label: 'Net After Commission', value: money(grand.totalAmount - grand.commission), strong: true },
+        { label: `Total Commission (${formatPercent(percentOfAmount(grand.commission, grand.totalAmount))})`, value: `- ${money(grand.commission)}` },
+        { label: 'Net Payable To Vendors', value: money(netPayableOf(grand)), strong: true },
     ];
 
     const html = printShell(
@@ -530,13 +620,14 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             `${group.vendorName}:`,
             ...group.sales.map((sale) =>
                 `  ${displayTime(sale.time)} ${sale.productName} x${formatQuantity(sale.quantity)} @ ${money(sale.unitPrice)} -> ${sale.customerName || ANONYMOUS_CUSTOMER} = ${money(sale.totalPrice)}`),
-            `  Sales ${money(group.salesValue)} | Amount ${money(group.totalAmount)} | Commission ${money(group.commission)} | Net ${money(group.totalAmount - group.commission)}`,
+            `  Sales ${money(group.salesValue)} | Expenses ${money(group.totalExpenses)} | Amount ${money(group.totalAmount)} | Commission ${formatPercent(group.commissionPercent)} ${money(group.commission)} | Net ${money(netPayableOf(group))}`,
             '',
         ]),
         `Total Sales Value: ${money(grand.salesValue)}`,
+        `Expenses (gadi ${money(grand.vehicleRent)} + labour ${money(grand.labourCost)} + other ${money(grand.otherExpenses)}): -${money(grand.totalExpenses)}`,
         `Total Amount: ${money(grand.totalAmount)}`,
-        `Total Commission: ${money(grand.commission)}`,
-        `Net After Commission: ${money(grand.totalAmount - grand.commission)}`,
+        `Total Commission (${formatPercent(percentOfAmount(grand.commission, grand.totalAmount))}): -${money(grand.commission)}`,
+        `Net Payable To Vendors: ${money(netPayableOf(grand))}`,
     ].join('\n');
 
     return {

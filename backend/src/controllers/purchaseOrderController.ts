@@ -79,6 +79,8 @@ export const createPurchaseOrder = async (req: AuthRequest, res: Response) => {
         const receivedItems = await buildReceivedItems(req.body.items, tenantFilter, session);
         const vehicleRent = Number(req.body.vehicleRent);
         const labourCost = Number(req.body.labourCost);
+        const otherExpenses = Number(req.body.otherExpenses) || 0;
+        const commissionPercent = Number(req.body.commissionPercent) || 0;
 
         const order = new PurchaseOrder({
             orderNumber: buildOrderNumber(),
@@ -88,9 +90,11 @@ export const createPurchaseOrder = async (req: AuthRequest, res: Response) => {
             vehicleNumber: req.body.vehicleNumber || '',
             vehicleRent,
             labourCost,
+            otherExpenses,
+            commissionPercent,
             paymentStatus: req.body.paymentStatus,
             items: receivedItems,
-            grandTotal: vehicleRent + labourCost,
+            grandTotal: vehicleRent + labourCost + otherExpenses,
             receivedBy: req.user!.id,
             receivedByName: req.user!.name,
             businessId: getTenantObjectId(req.user!),
@@ -133,9 +137,11 @@ export const updatePurchaseOrder = async (req: AuthRequest, res: Response) => {
         order.vehicleNumber = req.body.vehicleNumber || '';
         order.vehicleRent = Number(req.body.vehicleRent);
         order.labourCost = Number(req.body.labourCost);
+        order.otherExpenses = Number(req.body.otherExpenses) || 0;
+        order.commissionPercent = Number(req.body.commissionPercent) || 0;
         order.paymentStatus = req.body.paymentStatus;
         order.items = receivedItems;
-        order.grandTotal = order.vehicleRent + order.labourCost;
+        order.grandTotal = order.vehicleRent + order.labourCost + order.otherExpenses;
         await order.save({ session });
         await session.commitTransaction();
         return res.json(order);

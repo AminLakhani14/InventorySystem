@@ -11,6 +11,7 @@ import {
     Divider,
     Grid,
     IconButton,
+    InputAdornment,
     MenuItem,
     Paper,
     Snackbar,
@@ -45,6 +46,8 @@ interface PurchaseOrder {
     vehicleNumber: string;
     vehicleRent: number;
     labourCost: number;
+    otherExpenses?: number;
+    commissionPercent?: number;
     paymentStatus: 'paid' | 'unpaid';
     items: PurchaseOrderItem[];
     grandTotal: number;
@@ -63,6 +66,8 @@ interface StoredPurchaseOrderDraft {
     vehicleNumber: string;
     vehicleRent: string;
     labourCost: string;
+    otherExpenses: string;
+    commissionPercent: string;
     paymentStatus: 'paid' | 'unpaid';
     items: Array<{ productId: string | null; quantity: string }>;
     editingId: string | null;
@@ -94,6 +99,8 @@ const PurchaseOrdersPage: React.FC = () => {
     const [vehicleNumber, setVehicleNumber] = React.useState(storedDraft?.vehicleNumber || '');
     const [vehicleRent, setVehicleRent] = React.useState(storedDraft?.vehicleRent || '');
     const [labourCost, setLabourCost] = React.useState(storedDraft?.labourCost || '');
+    const [otherExpenses, setOtherExpenses] = React.useState(storedDraft?.otherExpenses || '');
+    const [commissionPercent, setCommissionPercent] = React.useState(storedDraft?.commissionPercent || '');
     const [paymentStatus, setPaymentStatus] = React.useState<'paid' | 'unpaid'>(storedDraft?.paymentStatus || 'unpaid');
     const [items, setItems] = React.useState<DraftItem[]>([emptyItem()]);
     const [editingId, setEditingId] = React.useState<string | null>(storedDraft?.editingId || null);
@@ -143,6 +150,8 @@ const PurchaseOrdersPage: React.FC = () => {
             vehicleNumber,
             vehicleRent,
             labourCost,
+            otherExpenses,
+            commissionPercent,
             paymentStatus,
             items: items.map((item) => ({
                 productId: item.product?.id || null,
@@ -151,7 +160,7 @@ const PurchaseOrdersPage: React.FC = () => {
             editingId,
         };
         localStorage.setItem(draftKey, JSON.stringify(draft));
-    }, [draftKey, editingId, items, labourCost, paymentStatus, vehicleNumber, vehicleRent, vendorName, vendorPhone]);
+    }, [commissionPercent, draftKey, editingId, items, labourCost, otherExpenses, paymentStatus, vehicleNumber, vehicleRent, vendorName, vendorPhone]);
 
     const resetForm = () => {
         localStorage.removeItem(draftKey);
@@ -160,6 +169,8 @@ const PurchaseOrdersPage: React.FC = () => {
         setVehicleNumber('');
         setVehicleRent('');
         setLabourCost('');
+        setOtherExpenses('');
+        setCommissionPercent('');
         setPaymentStatus('unpaid');
         setItems([emptyItem()]);
         setEditingId(null);
@@ -169,7 +180,7 @@ const PurchaseOrdersPage: React.FC = () => {
         setItems((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...changes } : item));
     };
 
-    const grandTotal = toNumber(vehicleRent) + toNumber(labourCost);
+    const grandTotal = toNumber(vehicleRent) + toNumber(labourCost) + toNumber(otherExpenses);
     const filteredOrders = React.useMemo(() => {
         const query = searchQuery.trim().toLocaleLowerCase();
         if (!query) return orders;
@@ -193,6 +204,10 @@ const PurchaseOrdersPage: React.FC = () => {
             setError('Select an inventory product and enter a valid quantity for every row.');
             return;
         }
+        if (toNumber(commissionPercent) < 0 || toNumber(commissionPercent) > 100) {
+            setError('Commission must be between 0 and 100 percent.');
+            return;
+        }
 
         setSaving(true);
         setError('');
@@ -202,6 +217,8 @@ const PurchaseOrdersPage: React.FC = () => {
             vehicleNumber: vehicleNumber.trim(),
             vehicleRent: toNumber(vehicleRent),
             labourCost: toNumber(labourCost),
+            otherExpenses: toNumber(otherExpenses),
+            commissionPercent: toNumber(commissionPercent),
             paymentStatus,
             items: items.map((item) => ({ productId: item.product!.id, quantity: toNumber(item.quantity) })),
         };
@@ -228,6 +245,8 @@ const PurchaseOrdersPage: React.FC = () => {
         setVehicleNumber(order.vehicleNumber);
         setVehicleRent(String(order.vehicleRent));
         setLabourCost(String(order.labourCost || 0));
+        setOtherExpenses(String(order.otherExpenses || 0));
+        setCommissionPercent(String(order.commissionPercent || 0));
         setPaymentStatus(order.paymentStatus || 'unpaid');
         setItems(order.items.map((item) => ({ product: products.find((product) => product.id === item.productId) || null, quantity: String(item.quantity) })));
         setEditingId(order._id);
@@ -267,12 +286,28 @@ const PurchaseOrdersPage: React.FC = () => {
                         <Typography variant="h6" fontWeight={800}>{editingId ? 'Edit Purchase Order' : 'Add Purchase Order'}</Typography>
                     </Stack>
                     <Grid container spacing={2}>
-                        <Grid size={{ xs: 12, md: 3 }}><TextField fullWidth required label="Vendor Name" value={vendorName} onChange={(event) => setVendorName(event.target.value)} /></Grid>
-                        <Grid size={{ xs: 12, md: 2 }}><TextField fullWidth label="Vendor Phone" value={vendorPhone} onChange={(event) => setVendorPhone(event.target.value)} /></Grid>
-                        <Grid size={{ xs: 12, md: 2 }}><TextField fullWidth label="Gadi Number" value={vehicleNumber} onChange={(event) => setVehicleNumber(event.target.value)} /></Grid>
-                        <Grid size={{ xs: 12, md: 2 }}><TextField fullWidth label="Gadi Rent" type="number" slotProps={{ htmlInput: { min: 0, step: 'any' } }} value={vehicleRent} onChange={(event) => setVehicleRent(event.target.value)} /></Grid>
-                        <Grid size={{ xs: 6, md: 1.5 }}><TextField fullWidth label="Labour Cost" type="number" slotProps={{ htmlInput: { min: 0, step: 'any' } }} value={labourCost} onChange={(event) => setLabourCost(event.target.value)} /></Grid>
-                        <Grid size={{ xs: 6, md: 1.5 }}><TextField select fullWidth label="Payment Status" value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value as 'paid' | 'unpaid')}><MenuItem value="paid">Paid</MenuItem><MenuItem value="unpaid">Unpaid</MenuItem></TextField></Grid>
+                        <Grid size={{ xs: 12, md: 4 }}><TextField fullWidth required label="Vendor Name" value={vendorName} onChange={(event) => setVendorName(event.target.value)} /></Grid>
+                        <Grid size={{ xs: 12, md: 3 }}><TextField fullWidth label="Vendor Phone" value={vendorPhone} onChange={(event) => setVendorPhone(event.target.value)} /></Grid>
+                        <Grid size={{ xs: 12, md: 3 }}><TextField fullWidth label="Gadi Number" value={vehicleNumber} onChange={(event) => setVehicleNumber(event.target.value)} /></Grid>
+                        <Grid size={{ xs: 12, md: 2 }}><TextField select fullWidth label="Payment Status" value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value as 'paid' | 'unpaid')}><MenuItem value="paid">Paid</MenuItem><MenuItem value="unpaid">Unpaid</MenuItem></TextField></Grid>
+                        <Grid size={{ xs: 6, md: 3 }}><TextField fullWidth label="Gadi Rent" type="number" slotProps={{ htmlInput: { min: 0, step: 'any' } }} value={vehicleRent} onChange={(event) => setVehicleRent(event.target.value)} /></Grid>
+                        <Grid size={{ xs: 6, md: 3 }}><TextField fullWidth label="Labour Cost" type="number" slotProps={{ htmlInput: { min: 0, step: 'any' } }} value={labourCost} onChange={(event) => setLabourCost(event.target.value)} /></Grid>
+                        <Grid size={{ xs: 6, md: 3 }}><TextField fullWidth label="Other Expenses" type="number" slotProps={{ htmlInput: { min: 0, step: 'any' } }} value={otherExpenses} onChange={(event) => setOtherExpenses(event.target.value)} /></Grid>
+                        <Grid size={{ xs: 6, md: 3 }}>
+                            <TextField
+                                fullWidth
+                                label="Commission %"
+                                type="number"
+                                helperText="Used as the vendor's rate on the commission sheet"
+                                value={commissionPercent}
+                                onChange={(event) => setCommissionPercent(event.target.value)}
+                                error={toNumber(commissionPercent) < 0 || toNumber(commissionPercent) > 100}
+                                slotProps={{
+                                    input: { endAdornment: <InputAdornment position="end">%</InputAdornment> },
+                                    htmlInput: { min: 0, max: 100, step: 'any' },
+                                }}
+                            />
+                        </Grid>
                     </Grid>
 
                     <Divider sx={{ my: 3 }} />
@@ -290,8 +325,10 @@ const PurchaseOrdersPage: React.FC = () => {
                     <Box sx={{ mt: 3, ml: 'auto', maxWidth: 360, p: 2, borderRadius: 3, bgcolor: 'action.hover' }}>
                         <Stack direction="row" justifyContent="space-between"><Typography color="text.secondary">Gadi Rent</Typography><Typography fontWeight={700}>{formatCurrency(toNumber(vehicleRent))}</Typography></Stack>
                         <Stack direction="row" justifyContent="space-between" sx={{ mt: 1 }}><Typography color="text.secondary">Labour Cost</Typography><Typography fontWeight={700}>{formatCurrency(toNumber(labourCost))}</Typography></Stack>
+                        <Stack direction="row" justifyContent="space-between" sx={{ mt: 1 }}><Typography color="text.secondary">Other Expenses</Typography><Typography fontWeight={700}>{formatCurrency(toNumber(otherExpenses))}</Typography></Stack>
                         <Divider sx={{ my: 1.25 }} />
                         <Stack direction="row" justifyContent="space-between"><Typography fontWeight={800}>Grand Total</Typography><Typography fontWeight={900}>{formatCurrency(grandTotal)}</Typography></Stack>
+                        <Stack direction="row" justifyContent="space-between" sx={{ mt: 1 }}><Typography color="text.secondary">Commission Rate</Typography><Typography fontWeight={700}>{toNumber(commissionPercent)}%</Typography></Stack>
                     </Box>
                     <Stack direction="row" spacing={1.5} sx={{ mt: 3 }}>
                         <Button variant="contained" size="large" sx={{ borderRadius: 2, fontWeight: 800 }} startIcon={<PackagePlus size={18} />} onClick={handleSave} disabled={saving || loading}>{saving ? 'Saving Purchase Order...' : editingId ? 'Update Purchase Order' : 'Save Purchase Order'}</Button>
@@ -314,17 +351,19 @@ const PurchaseOrdersPage: React.FC = () => {
             {loading ? <Box sx={{ minHeight: 160, display: 'grid', placeItems: 'center' }}><CircularProgress /></Box> : !orders.length ? <Card sx={{ borderRadius: 3 }}><CardContent sx={{ textAlign: 'center', py: 5 }}><ClipboardCheck size={36} style={{ opacity: 0.45 }} /><Typography fontWeight={800} sx={{ mt: 1 }}>No purchase orders yet</Typography><Typography variant="body2" color="text.secondary">Your vendor deliveries will appear here.</Typography></CardContent></Card> : (
                 <TableContainer component={Paper} sx={{ borderRadius: 3 }}>
                     <Table size="small" sx={{ minWidth: 1000 }}>
-                        <TableHead><TableRow sx={{ bgcolor: 'action.hover' }}><TableCell>Order / Vendor</TableCell><TableCell>Products</TableCell><TableCell>Gadi Rent</TableCell><TableCell>Labour</TableCell><TableCell>Total Amount</TableCell><TableCell>Payment</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
+                        <TableHead><TableRow sx={{ bgcolor: 'action.hover' }}><TableCell>Order / Vendor</TableCell><TableCell>Products</TableCell><TableCell>Gadi Rent</TableCell><TableCell>Labour</TableCell><TableCell>Other</TableCell><TableCell>Total Amount</TableCell><TableCell align="right">Commission</TableCell><TableCell>Payment</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
                         <TableBody>{filteredOrders.map((order) => <TableRow key={order._id} hover>
                             <TableCell><Typography fontWeight={800}>{order.vendorName}</Typography>{order.vendorPhone && <Typography variant="caption" color="text.secondary" display="block">{order.vendorPhone}</Typography>}<Typography variant="caption" color="text.secondary">{order.orderNumber} · Gadi: {order.vehicleNumber}</Typography></TableCell>
                             <TableCell><Typography variant="body2">{order.items.map((item) => `${item.productName} × ${item.quantity}`).join(', ')}</Typography><Typography variant="caption" color="text.secondary">{new Date(order.createdAt).toLocaleString()}</Typography></TableCell>
                             <TableCell>{formatCurrency(order.vehicleRent)}</TableCell>
                             <TableCell>{formatCurrency(order.labourCost || 0)}</TableCell>
+                            <TableCell>{formatCurrency(order.otherExpenses || 0)}</TableCell>
                             <TableCell><Typography fontWeight={800}>{formatCurrency(order.grandTotal)}</Typography></TableCell>
+                            <TableCell align="right"><Chip size="small" variant="outlined" color={order.commissionPercent ? 'primary' : 'default'} label={`${order.commissionPercent || 0}%`} /></TableCell>
                             <TableCell><Chip size="small" label={order.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'} color={order.paymentStatus === 'paid' ? 'success' : 'warning'} /></TableCell>
                             <TableCell align="right"><IconButton aria-label="Edit purchase order" color="primary" onClick={() => startEdit(order)}><Pencil size={18} /></IconButton><IconButton aria-label="Delete purchase order" color="error" onClick={() => handleDelete(order)}><Trash2 size={18} /></IconButton></TableCell>
                         </TableRow>)}
-                        {!filteredOrders.length && <TableRow><TableCell colSpan={7} align="center" sx={{ py: 5 }}><Typography color="text.secondary">No purchase orders match "{searchQuery.trim()}".</Typography></TableCell></TableRow>}
+                        {!filteredOrders.length && <TableRow><TableCell colSpan={9} align="center" sx={{ py: 5 }}><Typography color="text.secondary">No purchase orders match "{searchQuery.trim()}".</Typography></TableCell></TableRow>}
                         </TableBody>
                     </Table>
                 </TableContainer>
