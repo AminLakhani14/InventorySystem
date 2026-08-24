@@ -50,7 +50,15 @@ import api from '../../api/axios';
 import AppDatePicker from '../../components/Common/AppDatePicker';
 import { getRegionalIdLabel } from '../../lib/regional';
 import { DEFAULT_APP_SETTINGS } from '../../features/settings/settingsSlice';
-import { pdfBanner, pdfBannerBox, pdfBannerObject, pdfBlob, pdfDrawBanner } from '../../utils/invoiceBanner';
+import {
+    pdfBanner,
+    pdfBannerBox,
+    pdfBannerObject,
+    pdfBlob,
+    pdfDrawBanner,
+    receiptBannerSource,
+    receiptPdfBanner,
+} from '../../utils/invoiceBanner';
 
 const categories = ['All', ...PRODUCT_CATEGORIES];
 type CheckoutMethod = 'cash' | 'card' | 'credit' | 'installment';
@@ -194,7 +202,7 @@ const POSTerminal: React.FC = () => {
         ? (draftInstallmentUnitPrice - installmentItem.purchasePrice) * installmentQuantity
         : 0;
 
-    const handleSaveReceiptPdf = (id: string, method: CheckoutMethod, receiptTimeIso: string) => {
+    const handleSaveReceiptPdf = async (id: string, method: CheckoutMethod, receiptTimeIso: string) => {
         const dateLabel = new Date(receiptTimeIso).toLocaleString();
         const paymentLabel = method === 'credit'
             ? `CREDIT (${creditPaidVia.toUpperCase()} + DUE)`
@@ -236,7 +244,8 @@ const POSTerminal: React.FC = () => {
             'Please keep this slip for your record.'
         ].filter(Boolean);
 
-        const receiptPdf = buildSimplePdf(lines, appSettings.invoiceBanner);
+        // The bundled letterhead is a PNG; turn it into a PDF-safe JPEG only when saving.
+        const receiptPdf = buildSimplePdf(lines, await receiptPdfBanner(appSettings.invoiceBanner));
         const url = URL.createObjectURL(receiptPdf);
         const anchor = document.createElement('a');
         anchor.href = url;
@@ -443,7 +452,16 @@ const POSTerminal: React.FC = () => {
         setInstallmentAdvanceInput('0');
     };
 
-    const handlePrint = () => {
+    const handlePrint = async () => {
+        // Calling print immediately can snapshot the dialog before its banner image has decoded.
+        const banner = document.querySelector<HTMLImageElement>('[data-pos-receipt-banner]');
+        if (banner) {
+            try {
+                await banner.decode();
+            } catch {
+                // A failed banner must never prevent the user from printing the receipt.
+            }
+        }
         window.print();
     };
 
@@ -1197,14 +1215,21 @@ const POSTerminal: React.FC = () => {
                                 background: `linear-gradient(135deg, ${theme.palette.primary.dark} 0%, ${theme.palette.primary.main} 55%, ${theme.palette.secondary.main} 100%)`,
                             }}
                         >
-                            {appSettings.invoiceBanner && (
-                                <Box
-                                    component="img"
-                                    src={appSettings.invoiceBanner}
-                                    alt=""
-                                    sx={{ maxHeight: 64, maxWidth: '100%', display: 'block', borderRadius: 1, mb: 1.5 }}
-                                />
-                            )}
+                            <Box
+                                component="img"
+                                data-pos-receipt-banner
+                                src={receiptBannerSource(appSettings.invoiceBanner)}
+                                alt="Shop banner"
+                                sx={{
+                                    width: '100%',
+                                    maxHeight: 132,
+                                    objectFit: 'contain',
+                                    display: 'block',
+                                    borderRadius: 1,
+                                    bgcolor: 'common.white',
+                                    mb: 1.5,
+                                }}
+                            />
                             <Typography variant="overline" sx={{ opacity: 0.82, letterSpacing: 1.8 }}>
                                 Payment Slip
                             </Typography>

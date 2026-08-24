@@ -140,9 +140,9 @@ export const buildDocumentPdfBlob = (doc: PdfDocumentInput): Blob => {
     // The banner sits above the document's own header on the first page, so everything under it
     // starts that much lower. Later pages carry the running title instead and are unaffected.
     const banner = pdfBanner(doc.banner);
-    const bannerBox = banner ? pdfBannerBox(banner, CONTENT_WIDTH, 78) : null;
-    const headerDrop = bannerBox ? bannerBox.height + 14 : 0;
-
+    // The supplied shop letterhead is deliberately wide. Reserving enough height for its
+    // natural aspect ratio lets it span the printable page instead of shrinking to a logo.
+    const bannerBox = banner ? pdfBannerBox(banner, CONTENT_WIDTH, 180) : null;
     const pages: string[][] = [];
     let commands: string[] = [];
     let cursorY = 0;
@@ -153,14 +153,19 @@ export const buildDocumentPdfBlob = (doc: PdfDocumentInput): Blob => {
         if (isFirst) {
             if (bannerBox) {
                 commands.push(pdfDrawBanner(BANNER_NAME, MARGIN_LEFT, 806 - bannerBox.height, bannerBox.width, bannerBox.height));
+                // The shop letterhead is the only header. Its document details belong in the
+                // first metadata box below it, rather than in a second strip over the artwork.
+                const bannerBottomY = 806 - bannerBox.height;
+                cursorY = bannerBottomY - 28;
+            } else {
+                commands.push(rect(MARGIN_LEFT, 726, CONTENT_WIDTH, 80, accentFill));
+                commands.push(text('ITEMHIVE', 62, 780, 16, true, WHITE));
+                commands.push(text(doc.title, 62, 762, 10, false, WHITE));
+                if (doc.subtitle) commands.push(text(doc.subtitle, 62, 740, 14, true, WHITE));
+                if (doc.documentNo) commands.push(rightText(doc.documentNo, 533, 780, 13, true, WHITE));
+                if (doc.dateLabel) commands.push(rightText(doc.dateLabel, 533, 760, 10, false, WHITE));
+                cursorY = 702;
             }
-            commands.push(rect(MARGIN_LEFT, 726 - headerDrop, CONTENT_WIDTH, 80, accentFill));
-            commands.push(text('ITEMHIVE', 62, 780 - headerDrop, 16, true, WHITE));
-            commands.push(text(doc.title, 62, 762 - headerDrop, 10, false, WHITE));
-            if (doc.subtitle) commands.push(text(doc.subtitle, 62, 740 - headerDrop, 14, true, WHITE));
-            if (doc.documentNo) commands.push(rightText(doc.documentNo, 533, 780 - headerDrop, 13, true, WHITE));
-            if (doc.dateLabel) commands.push(rightText(doc.dateLabel, 533, 760 - headerDrop, 10, false, WHITE));
-            cursorY = 702 - headerDrop;
         } else {
             commands.push(text(`${doc.title} (continued)`, MARGIN_LEFT, 796, 10, true, MUTED));
             commands.push(hLine(MARGIN_LEFT, 788, MARGIN_RIGHT));

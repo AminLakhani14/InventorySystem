@@ -19,6 +19,9 @@ export const printHtmlDocument = (html: string) => {
     printWindow.document.open();
     printWindow.document.write(html);
     printWindow.document.close();
+    // The invoice already has its own document number and date. Leaving the generated HTML
+    // title in place makes Chrome repeat both in its optional browser print header.
+    printWindow.document.title = '';
     printWindow.focus();
     printWindow.setTimeout(() => {
         printWindow.print();

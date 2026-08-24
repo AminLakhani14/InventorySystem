@@ -15,9 +15,51 @@ const JPEG_QUALITY = 0.82;
 /** A data URL past this is refused: the settings request would bounce and every PDF would bloat. */
 export const MAX_BANNER_CHARS = 1_400_000;
 
+/**
+ * The supplied POS letterhead. A workspace-uploaded banner always takes precedence, but this
+ * keeps the standard receipt branded before a super admin has saved a replacement.
+ */
+export const DEFAULT_POS_RECEIPT_BANNER = '/invoice-banner.png';
+
 /** Only the shape this module writes is ever handed on to a document. */
 export const isInvoiceBanner = (value: unknown): value is string =>
     typeof value === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value);
+
+/** Chooses the saved workspace banner, falling back to the bundled POS receipt letterhead. */
+export const receiptBannerSource = (banner: unknown) =>
+    typeof banner === 'string' && banner.trim() ? banner : DEFAULT_POS_RECEIPT_BANNER;
+
+/**
+ * PDF writers can embed JPEG bytes directly, while the bundled receipt letterhead is a PNG.
+ * Convert that local fallback just for PDF output; it is never written back to settings.
+ */
+export const receiptPdfBanner = async (banner: unknown): Promise<string> => {
+    const source = receiptBannerSource(banner);
+    if (isInvoiceBanner(source)) return source;
+
+    return new Promise((resolve) => {
+        const image = new Image();
+        image.onload = () => {
+            const scale = Math.min(1, MAX_EDGE / Math.max(image.naturalWidth, image.naturalHeight, 1));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+            const context = canvas.getContext('2d');
+            if (!context) {
+                resolve('');
+                return;
+            }
+
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+            resolve(isInvoiceBanner(dataUrl) && dataUrl.length <= MAX_BANNER_CHARS ? dataUrl : '');
+        };
+        image.onerror = () => resolve('');
+        image.src = source;
+    });
+};
 
 /**
  * Reads a picked file and normalises it to a JPEG data URL. Rejects with a message meant for
