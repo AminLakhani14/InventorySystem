@@ -5,6 +5,23 @@ import { normalizeRole } from '../utils/accessControl';
 import type { IUser } from '../models/User';
 import { getAppSettingsForTenant } from '../utils/tenancy';
 
+// The banner is drawn straight into printed documents and PDFs, so only the one shape the app
+// produces is stored: a base64 JPEG, small enough that a settings row stays a settings row.
+const MAX_BANNER_CHARS = 1_400_000;
+
+const readInvoiceBanner = (value: unknown, current: string) => {
+    if (value === undefined) return current;
+    const banner = String(value || '');
+    if (!banner) return '';
+    if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(banner)) {
+        throw new Error('The invoice banner must be a JPEG image');
+    }
+    if (banner.length > MAX_BANNER_CHARS) {
+        throw new Error('The invoice banner is too large — use a smaller image');
+    }
+    return banner;
+};
+
 const serializePreferences = (preferences: IUser['preferences']) => ({
     country: preferences.country,
     currency: preferences.currency,
@@ -31,6 +48,7 @@ export const getSettings = async (req: AuthRequest, res: Response) => {
                 shopName: appSettings.shopName,
                 shopPhone: appSettings.shopPhone,
                 shopAddress: appSettings.shopAddress,
+                invoiceBanner: appSettings.invoiceBanner || '',
                 installmentsEnabled: appSettings.installmentsEnabled,
             },
         });
@@ -63,6 +81,7 @@ export const updateSettings = async (req: AuthRequest, res: Response) => {
             appSettings.shopName = req.body.app.shopName;
             appSettings.shopPhone = req.body.app.shopPhone;
             appSettings.shopAddress = req.body.app.shopAddress;
+            appSettings.invoiceBanner = readInvoiceBanner(req.body.app.invoiceBanner, appSettings.invoiceBanner || '');
             appSettings.installmentsEnabled = req.body.app.installmentsEnabled;
             await appSettings.save();
         }
@@ -74,6 +93,7 @@ export const updateSettings = async (req: AuthRequest, res: Response) => {
                 shopName: appSettings.shopName,
                 shopPhone: appSettings.shopPhone,
                 shopAddress: appSettings.shopAddress,
+                invoiceBanner: appSettings.invoiceBanner || '',
                 installmentsEnabled: appSettings.installmentsEnabled,
             },
         });

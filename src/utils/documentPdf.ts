@@ -8,6 +8,8 @@
 // vegetable names) cannot be encoded and is stripped by `pdfSafeText`. Callers that carry
 // bilingual labels should pass the ASCII half.
 
+import { pdfBanner, pdfBannerBox, pdfBannerObject, pdfBlob, pdfDrawBanner } from './invoiceBanner';
+
 const PAGE_WIDTH = 595;
 const PAGE_HEIGHT = 842;
 const MARGIN_LEFT = 40;
@@ -47,6 +49,8 @@ export interface PdfTotal {
 
 export interface PdfDocumentInput {
     title: string;
+    /** The workspace's invoice banner, printed above the document's own header. */
+    banner?: string;
     subtitle?: string;
     documentNo?: string;
     dateLabel?: string;
@@ -126,10 +130,18 @@ const fitText = (value: unknown, width: number, size: number) => {
     return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}.` : clean;
 };
 
+const BANNER_NAME = 'Im1';
+
 export const buildDocumentPdfBlob = (doc: PdfDocumentInput): Blob => {
     const accent = hexToPdfRgb(doc.accentHex || '#0ea5a5');
     const accentFill = `${accent} rg`;
     const accentStroke = `${accent} RG`;
+
+    // The banner sits above the document's own header on the first page, so everything under it
+    // starts that much lower. Later pages carry the running title instead and are unaffected.
+    const banner = pdfBanner(doc.banner);
+    const bannerBox = banner ? pdfBannerBox(banner, CONTENT_WIDTH, 78) : null;
+    const headerDrop = bannerBox ? bannerBox.height + 14 : 0;
 
     const pages: string[][] = [];
     let commands: string[] = [];
@@ -139,13 +151,16 @@ export const buildDocumentPdfBlob = (doc: PdfDocumentInput): Blob => {
         commands = [rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT, '0.98 0.99 1 rg')];
         pages.push(commands);
         if (isFirst) {
-            commands.push(rect(MARGIN_LEFT, 726, CONTENT_WIDTH, 80, accentFill));
-            commands.push(text('ITEMHIVE', 62, 780, 16, true, WHITE));
-            commands.push(text(doc.title, 62, 762, 10, false, WHITE));
-            if (doc.subtitle) commands.push(text(doc.subtitle, 62, 740, 14, true, WHITE));
-            if (doc.documentNo) commands.push(rightText(doc.documentNo, 533, 780, 13, true, WHITE));
-            if (doc.dateLabel) commands.push(rightText(doc.dateLabel, 533, 760, 10, false, WHITE));
-            cursorY = 702;
+            if (bannerBox) {
+                commands.push(pdfDrawBanner(BANNER_NAME, MARGIN_LEFT, 806 - bannerBox.height, bannerBox.width, bannerBox.height));
+            }
+            commands.push(rect(MARGIN_LEFT, 726 - headerDrop, CONTENT_WIDTH, 80, accentFill));
+            commands.push(text('ITEMHIVE', 62, 780 - headerDrop, 16, true, WHITE));
+            commands.push(text(doc.title, 62, 762 - headerDrop, 10, false, WHITE));
+            if (doc.subtitle) commands.push(text(doc.subtitle, 62, 740 - headerDrop, 14, true, WHITE));
+            if (doc.documentNo) commands.push(rightText(doc.documentNo, 533, 780 - headerDrop, 13, true, WHITE));
+            if (doc.dateLabel) commands.push(rightText(doc.dateLabel, 533, 760 - headerDrop, 10, false, WHITE));
+            cursorY = 702 - headerDrop;
         } else {
             commands.push(text(`${doc.title} (continued)`, MARGIN_LEFT, 796, 10, true, MUTED));
             commands.push(hLine(MARGIN_LEFT, 788, MARGIN_RIGHT));
@@ -268,11 +283,18 @@ export const buildDocumentPdfBlob = (doc: PdfDocumentInput): Blob => {
         '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
     ];
 
+    // The banner is written last, after every page object, so its id is known before the pages
+    // that name it in their resources are built.
+    const bannerObjectId = 4 + pages.length * 2 + 1;
+    const bannerResource = banner ? ` /XObject << /${BANNER_NAME} ${bannerObjectId} 0 R >>` : '';
+
     pages.forEach((pageCommands, index) => {
         const stream = pageCommands.join('\n');
-        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${6 + index * 2} 0 R >>`);
+        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${bannerResource} >> /Contents ${6 + index * 2} 0 R >>`);
         objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
     });
+
+    if (banner) objects.push(pdfBannerObject(banner));
 
     let pdf = '%PDF-1.4\n';
     const offsets: number[] = [];
@@ -287,7 +309,7 @@ export const buildDocumentPdfBlob = (doc: PdfDocumentInput): Blob => {
     });
     pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
 
-    return new Blob([pdf], { type: 'application/pdf' });
+    return pdfBlob(pdf);
 };
 
 export const downloadBlob = (blob: Blob, fileName: string) => {

@@ -39,16 +39,10 @@ interface SheetRow {
     soldQuantity: number;
     salesValue: number;
     availableQuantity: number;
-    // The slice of the vendor's day expenses this vegetable carries.
-    vehicleRent: number;
-    labourCost: number;
-    otherExpenses: number;
-    totalExpenses: number;
-    // What the vegetable earned once its expenses are off — commission is charged on this.
-    totalAmount: number;
-    // Rate set on the vendor's purchase order for the day.
+    // Rate set on the vendor's purchase order for the day. It is charged on the vendor's total,
+    // not on this row: one gadi carries one set of costs and one commission for the whole
+    // delivery, so a single vegetable off it carries neither on its own.
     commissionPercent: number;
-    commission: number;
     note: string;
     updatedByName: string;
     isSaved: boolean;
@@ -57,32 +51,18 @@ interface SheetRow {
 }
 
 // Rent, labour and other costs are booked once per delivery, not per vegetable, so they ride
-// alongside the sheet as a vendor-level block as well as being spread over the rows.
+// alongside the sheet as a vendor-level block and come off the vendor's total in one go.
 interface VendorExpenses {
     vendorId: string;
     vehicleRent: number;
     labourCost: number;
     otherExpenses: number;
     totalExpenses: number;
-    // Rate carried over from the day's purchase orders — every row of the vendor uses it.
+    // Rate carried over from the day's purchase orders — charged on this vendor's amount.
     commissionPercent: number;
 }
 
 const roundMoney = (value: number) => Math.round(value * 100) / 100;
-
-// A delivery's costs are booked once for the whole gadi, so each vegetable on it carries the
-// share its sales earned; with nothing sold yet there is no sales split to go on and the cost
-// is spread evenly instead. The last share absorbs the rounding drift so the parts always add
-// back up to exactly what was booked.
-const allocate = (amount: number, weights: number[]) => {
-    if (!weights.length) return [];
-    const total = weights.reduce((sum, weight) => sum + weight, 0);
-    const shares = weights.map((weight) =>
-        roundMoney(total > 0 ? (amount * weight) / total : amount / weights.length));
-    const drift = roundMoney(amount - shares.reduce((sum, share) => sum + share, 0));
-    shares[shares.length - 1] = roundMoney(shares[shares.length - 1] + drift);
-    return shares;
-};
 
 // One physical sale of a vendor's vegetable — the detail report breaks the sheet down to these.
 interface SaleLine {
@@ -134,13 +114,7 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
                 soldQuantity: 0,
                 salesValue: 0,
                 availableQuantity: 0,
-                vehicleRent: 0,
-                labourCost: 0,
-                otherExpenses: 0,
-                totalExpenses: 0,
-                totalAmount: 0,
                 commissionPercent: 0,
-                commission: 0,
                 note: '',
                 updatedByName: '',
                 isSaved: false,
@@ -253,9 +227,10 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
         const sheet = Array.from(rows.values()).sort((a, b) =>
             a.vendorName.localeCompare(b.vendorName) || a.productName.localeCompare(b.productName));
 
-        // Split each vendor's booked costs over their vegetables, then run the row down to its
-        // net: sales less expenses gives the amount, and the purchase-order rate takes the
-        // commission off that.
+        // The gadi's costs are not split over the vegetables it brought: a row reports what its
+        // own vegetable sold for and nothing else, and the delivery's costs and commission are
+        // settled once on the vendor's total. All a row needs from here is the vendor's rate and
+        // a check of its saved snapshot against the sales it now shows.
         const rowsByVendor = new Map<string, SheetRow[]>();
         sheet.forEach((row) => {
             const bucket = rowsByVendor.get(row.vendorId);
@@ -265,26 +240,18 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
 
         rowsByVendor.forEach((vendorRows, vendorId) => {
             const booked = expensesByVendor.get(vendorId);
-            const weights = vendorRows.map((row) => row.salesValue);
-            const vehicleShares = allocate(booked?.vehicleRent ?? 0, weights);
-            const labourShares = allocate(booked?.labourCost ?? 0, weights);
-            const otherShares = allocate(booked?.otherExpenses ?? 0, weights);
 
-            vendorRows.forEach((row, index) => {
+            vendorRows.forEach((row) => {
                 const snapshot = snapshots.get(rowKey(row.vendorId, row.productId));
-                row.vehicleRent = vehicleShares[index];
-                row.labourCost = labourShares[index];
-                row.otherExpenses = otherShares[index];
-                row.totalExpenses = roundMoney(row.vehicleRent + row.labourCost + row.otherExpenses);
-                row.totalAmount = roundMoney(row.salesValue - row.totalExpenses);
                 // The rate belongs to the purchase order; a row that outlived its order falls
                 // back to the rate it was last saved with.
                 row.commissionPercent = booked ? booked.commissionPercent : (snapshot?.commissionPercent ?? 0);
-                row.commission = roundMoney((row.totalAmount * row.commissionPercent) / 100);
+                // A row signed off while the costs were still being split carries a share of them
+                // in its snapshot, so it reads as out of date until someone signs it off again.
                 row.isUpToDate = Boolean(snapshot)
-                    && Math.abs(snapshot!.totalAmount - row.totalAmount) < 0.01
-                    && Math.abs(snapshot!.commission - row.commission) < 0.01
-                    && Math.abs(snapshot!.commissionPercent - row.commissionPercent) < 0.01;
+                    && Math.abs(snapshot!.totalAmount - row.salesValue) < 0.01
+                    && Math.abs(snapshot!.commissionPercent - row.commissionPercent) < 0.01
+                    && Math.abs(snapshot!.commission) < 0.01;
             });
         });
 
@@ -292,9 +259,7 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
             broughtQuantity: acc.broughtQuantity + row.broughtQuantity,
             soldQuantity: acc.soldQuantity + row.soldQuantity,
             salesValue: acc.salesValue + row.salesValue,
-            totalAmount: acc.totalAmount + row.totalAmount,
-            commission: acc.commission + row.commission,
-        }), { broughtQuantity: 0, soldQuantity: 0, salesValue: 0, totalAmount: 0, commission: 0 });
+        }), { broughtQuantity: 0, soldQuantity: 0, salesValue: 0 });
 
         // Only vendors that made it onto the sheet may bill expenses to it.
         const vendorsOnSheet = new Set(sheet.map((row) => row.vendorId));
@@ -306,12 +271,26 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
             totalExpenses: acc.totalExpenses + entry.totalExpenses,
         }), { vehicleRent: 0, labourCost: 0, otherExpenses: 0, totalExpenses: 0 });
 
+        // Every gadi carries its own costs and its own rate, so the day's amount and commission
+        // are built up vendor by vendor rather than off the sheet-wide sales figure.
+        const salesByVendor = new Map<string, number>();
+        sheet.forEach((row) => salesByVendor.set(row.vendorId, (salesByVendor.get(row.vendorId) ?? 0) + row.salesValue));
+
+        const money = Array.from(vendorsOnSheet).reduce((acc, vendorId) => {
+            const booked = expensesByVendor.get(vendorId);
+            const totalAmount = roundMoney((salesByVendor.get(vendorId) ?? 0) - (booked?.totalExpenses ?? 0));
+            return {
+                totalAmount: acc.totalAmount + totalAmount,
+                commission: acc.commission + roundMoney((totalAmount * (booked?.commissionPercent ?? 0)) / 100),
+            };
+        }, { totalAmount: 0, commission: 0 });
+
         return res.json({
             date: sheetDate,
             rows: sheet,
             sales: saleLines,
             expenses,
-            totals: { ...totals, ...expenseTotals, vendors: vendorsOnSheet.size },
+            totals: { ...totals, ...money, ...expenseTotals, vendors: vendorsOnSheet.size },
         });
     } catch (error: any) {
         return res.status(400).json({ message: error.message || 'Unable to load vendor commission sheet' });

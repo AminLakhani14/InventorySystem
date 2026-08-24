@@ -60,6 +60,7 @@ const todayDateInput = () => new Date().toISOString().split('T')[0];
 const CreditCustomersPage: React.FC = () => {
     const { formatCurrency, currencySymbol } = useAppCurrency();
     const { country } = useSelector((state: RootState) => state.settings);
+    const invoiceBanner = useSelector((state: RootState) => state.settings.app.invoiceBanner);
     const regionalIdLabel = getRegionalIdLabel(country);
     const [customers, setCustomers] = useState<CreditCustomer[]>([]);
     const [payments, setPayments] = useState<CreditPayment[]>([]);
@@ -252,6 +253,10 @@ const CreditCustomersPage: React.FC = () => {
             <Card id="printable-credit-customers" sx={{ borderRadius: 4, overflow: 'hidden' }}>
                 <CardContent sx={{ p: 0 }}>
                     <Box className="print-only" sx={{ display: 'none', p: 2.5 }}>
+                        {invoiceBanner && (
+                            <Box component="img" src={invoiceBanner} alt=""
+                                sx={{ display: 'block', mb: 2, maxWidth: '100%', maxHeight: 110 }} />
+                        )}
                         <Typography variant="h5" fontWeight={900}>Credit Customers</Typography>
                         <Typography variant="body2" color="text.secondary">
                             Generated on {new Date().toLocaleString()}

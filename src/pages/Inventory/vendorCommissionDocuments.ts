@@ -5,6 +5,7 @@
 
 import { buildDocumentPdfBlob, pdfSafeText, type PdfTable } from '../../utils/documentPdf';
 import { escapeHtml } from '../../utils/documentShare';
+import { bannerImageHtml } from '../../utils/invoiceBanner';
 
 export interface CommissionRow {
     vendorId: string;
@@ -16,15 +17,8 @@ export interface CommissionRow {
     soldQuantity: number;
     salesValue: number;
     availableQuantity: number;
-    /** This vegetable's share of the vendor's day expenses. */
-    vehicleRent: number;
-    labourCost: number;
-    otherExpenses: number;
-    totalExpenses: number;
-    /** Sales value less those expenses — what commission is charged on. */
-    totalAmount: number;
+    /** The vendor's rate for the day, charged on their total rather than on this vegetable. */
     commissionPercent: number;
-    commission: number;
     note: string;
     updatedByName: string;
     isSaved: boolean;
@@ -32,7 +26,10 @@ export interface CommissionRow {
     isUpToDate: boolean;
 }
 
-/** Rent, labour and other costs booked on the vendor's purchase orders for the sheet day. */
+/**
+ * Rent, labour and other costs booked on the vendor's purchase orders for the sheet day. One
+ * gadi is charged once for the whole delivery, so these never break down by vegetable.
+ */
 export interface VendorExpenses {
     vendorId: string;
     vehicleRent: number;
@@ -72,6 +69,7 @@ export interface VendorGroup {
     broughtQuantity: number;
     soldQuantity: number;
     salesValue: number;
+    /** Sales less the gadi's costs — the amount the commission is charged on. */
     totalAmount: number;
     commission: number;
     // Day expenses carried in from the vendor's purchase orders.
@@ -79,7 +77,7 @@ export interface VendorGroup {
     labourCost: number;
     otherExpenses: number;
     totalExpenses: number;
-    /** The rate set on the purchase order, which every row of the vendor is charged at. */
+    /** The rate set on the purchase order, charged once on the amount above. */
     commissionPercent: number;
 }
 
@@ -103,6 +101,8 @@ export interface DocumentContext {
     sheetDate: string;
     money: (value: number) => string;
     accentHex: string;
+    /** The workspace's invoice banner, printed above every one of these documents. */
+    banner?: string;
 }
 
 export interface DocumentBundle {
@@ -134,7 +134,7 @@ const paymentLabel = (value: string) => (value ? value.charAt(0).toUpperCase() +
 
 // ── Shared print chrome ────────────────────────────────────────────────────────────────
 
-const printShell = (title: string, heading: string, subheading: string, dateLabel: string, body: string) => `
+const printShell = (title: string, heading: string, subheading: string, dateLabel: string, body: string, banner?: string) => `
 <!doctype html>
 <html>
   <head>
@@ -165,10 +165,28 @@ const printShell = (title: string, heading: string, subheading: string, dateLabe
       .total-row.grand { font-size: 14px; font-weight: 900; color: #0f766e; }
       .foot { margin-top: 26px; padding-top: 10px; border-top: 1px solid #e5e7eb; display: flex; justify-content: space-between; color: #6b7280; font-size: 10px; }
       .empty { padding: 14px; color: #6b7280; font-style: italic; }
+      .letterhead { margin-bottom: 12px; }
+      .letterhead img { max-height: 96px; max-width: 100%; }
+      .slip-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 18px;
+        border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin: 6px 0 14px; }
+      .slip-field { display: flex; align-items: baseline; gap: 8px; font-size: 15px; }
+      .slip-field .ur { font-weight: 800; color: #0f766e; }
+      .slip-field .val { font-weight: 800; border-bottom: 1px dotted #9ca3af; min-width: 150px; padding: 0 6px 2px; }
+      .deductions { width: 340px; margin-left: auto; margin-top: 14px; border: 1px solid #0f766e; border-radius: 8px; overflow: hidden; }
+      .deduction { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+        padding: 8px 12px; border-bottom: 1px solid #d5f2f0; }
+      .deduction:last-child { border-bottom: 0; }
+      .deduction .tag { display: inline-flex; align-items: center; gap: 8px; }
+      .deduction .ur { font-weight: 800; color: #0f766e; font-size: 14px; }
+      .deduction .en { color: #6b7280; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+      .deduction.sum { background: #e8f8f7; font-weight: 800; }
+      .deduction.net { background: #0f766e; color: #fff; font-size: 15px; }
+      .deduction.net .ur, .deduction.net .en { color: #fff; }
     </style>
   </head>
   <body>
     <section class="sheet">
+      ${bannerImageHtml(banner, 'max-height:96px;max-width:100%;display:block') ? `<div class="letterhead">${bannerImageHtml(banner, 'max-height:96px;max-width:100%;display:block')}</div>` : ''}
       <div class="banner">
         <div>
           <div class="brand">ITEMHIVE</div>
@@ -217,18 +235,28 @@ const htmlMeta = (fields: Array<{ label: string; value: string }>) =>
 
 // ── Invoice (one vendor, one day) ──────────────────────────────────────────────────────
 
+// The gadi's costs and the commission on them belong to the delivery, so the vegetable table
+// stops at what each one sold for and the money is settled in the totals block below it.
 const INVOICE_COLUMNS = [
-    { label: 'Vegetable', width: 96 },
-    { label: 'Brought', width: 42, align: 'right' as const },
-    { label: 'Sold', width: 38, align: 'right' as const },
-    { label: 'Left', width: 38, align: 'right' as const },
-    { label: 'Sales Value', width: 62, align: 'right' as const },
-    { label: 'Expenses', width: 56, align: 'right' as const },
-    { label: 'Amount', width: 62, align: 'right' as const },
-    { label: 'Rate', width: 38, align: 'right' as const },
-    { label: 'Commission', width: 60, align: 'right' as const },
-    { label: 'Net', width: 23, align: 'right' as const },
+    { label: 'Vegetable', width: 150 },
+    { label: 'Brought', width: 64, align: 'right' as const },
+    { label: 'Sold', width: 60, align: 'right' as const },
+    { label: 'Left', width: 60, align: 'right' as const },
+    { label: 'Unit Rate', width: 86, align: 'right' as const },
+    { label: 'Sales Value', width: 95, align: 'right' as const },
 ];
+
+/**
+ * What comes off a vendor's sales, in the order the mandi's own slip lists it. The commission
+ * is charged on the sales less the gadi's costs; totalling these against the sales value gives
+ * the same net either way, so the slip can show them as one column of deductions.
+ */
+export const deductionRows = (group: VendorGroup, money: (value: number) => string) => [
+    { urdu: 'کمیشن', english: `Commission (${formatPercent(group.commissionPercent)})`, value: money(group.commission) },
+    { urdu: 'کرایہ', english: 'Gadi Rent', value: money(group.vehicleRent) },
+    { urdu: 'مزدوری', english: 'Labour', value: money(group.labourCost) },
+    { urdu: 'ایم ٹی', english: 'Other (M.T)', value: money(group.otherExpenses) },
+]
 
 export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext): DocumentBundle => {
     const { money, sheetDate } = context;
@@ -241,12 +269,8 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         formatQuantity(row.broughtQuantity),
         formatQuantity(row.soldQuantity),
         formatQuantity(row.broughtQuantity - row.soldQuantity),
+        money(rateOf(row.salesValue, row.soldQuantity)),
         money(row.salesValue),
-        money(row.totalExpenses),
-        money(row.totalAmount),
-        formatPercent(row.commissionPercent),
-        money(row.commission),
-        money(row.totalAmount - row.commission),
     ]);
 
     const summaryRow = [
@@ -254,12 +278,8 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         formatQuantity(group.broughtQuantity),
         formatQuantity(group.soldQuantity),
         formatQuantity(group.broughtQuantity - group.soldQuantity),
+        '',
         money(group.salesValue),
-        money(group.totalExpenses),
-        money(group.totalAmount),
-        formatPercent(group.commissionPercent),
-        money(group.commission),
-        money(net),
     ];
 
     const meta = [
@@ -269,17 +289,12 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         { label: 'Commission Rate', value: formatPercent(group.commissionPercent) },
     ];
 
-    // The expenses come off before the commission is worked out, so they are listed on the way
-    // down to the amount rather than after it.
-    const totals = [
-        { label: 'Total Sales Value', value: money(group.salesValue) },
-        { label: 'Gadi Rent', value: `- ${money(group.vehicleRent)}` },
-        { label: 'Labour Cost', value: `- ${money(group.labourCost)}` },
-        { label: 'Other Expenses', value: `- ${money(group.otherExpenses)}` },
-        { label: 'Total Amount', value: money(group.totalAmount) },
-        { label: `Commission (${formatPercent(group.commissionPercent)})`, value: `- ${money(group.commission)}` },
-        { label: 'Net Payable To Vendor', value: money(net), strong: true },
-    ];
+    // The slip the mandi actually writes stacks its deductions in one box — commission, gadi
+    // rent, labour, M.T — totals them, and pays out what is left of the sales. The figures are
+    // the sheet's own: the gadi's costs come off the delivery once and the commission is worked
+    // out on what remains, so listing them side by side still lands on the same net.
+    const deductions = deductionRows(group, money);
+    const deductionTotal = group.commission + group.totalExpenses;
 
     const html = printShell(
         title,
@@ -287,14 +302,24 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         group.vendorName,
         displayDate(sheetDate),
         [
+            `<div class="slip-head">
+              <div class="slip-field"><span class="ur">جناب</span><span class="muted">Mr.</span><span class="val">${escapeHtml(group.vendorName)}</span></div>
+              <div class="slip-field"><span class="ur">تاریخ</span><span class="muted">Date</span><span class="val">${escapeHtml(displayDate(sheetDate))}</span></div>
+            </div>`,
             htmlMeta(meta),
             htmlTable(
                 INVOICE_COLUMNS.map((column) => ({ label: column.label, right: column.align === 'right' })),
                 cells,
                 summaryRow,
             ),
-            htmlTotals(totals.map((total) => ({ label: total.label, value: total.value, grand: total.strong }))),
+            `<div class="deductions">
+              <div class="deduction sum"><span class="tag"><span class="ur">کل فروخت</span><span class="en">Sales Value</span></span><span>${escapeHtml(money(group.salesValue))}</span></div>
+              ${deductions.map((row) => `<div class="deduction"><span class="tag"><span class="ur">${escapeHtml(row.urdu)}</span><span class="en">${escapeHtml(row.english)}</span></span><span>- ${escapeHtml(row.value)}</span></div>`).join('')}
+              <div class="deduction sum"><span class="tag"><span class="ur">ٹوٹل</span><span class="en">Total deductions</span></span><span>- ${escapeHtml(money(deductionTotal))}</span></div>
+              <div class="deduction net"><span class="tag"><span class="ur">قابل ادائیگی</span><span class="en">Net payable</span></span><span>${escapeHtml(money(net))}</span></div>
+            </div>`,
         ].join(''),
+        context.banner,
     );
 
     const shareText = [
@@ -302,14 +327,11 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         `Vendor: ${group.vendorName}${group.vendorPhone ? ` (${group.vendorPhone})` : ''}`,
         `Date: ${displayDate(sheetDate)}`,
         '',
-        ...group.rows.map((row) => `- ${row.productName}: sold ${formatQuantity(row.soldQuantity)} of ${formatQuantity(row.broughtQuantity)} = ${money(row.salesValue)} less expenses ${money(row.totalExpenses)} = ${money(row.totalAmount)} (commission ${formatPercent(row.commissionPercent)} = ${money(row.commission)})`),
+        ...group.rows.map((row) => `- ${row.productName}: sold ${formatQuantity(row.soldQuantity)} of ${formatQuantity(row.broughtQuantity)} @ ${money(rateOf(row.salesValue, row.soldQuantity))} = ${money(row.salesValue)}`),
         '',
         `Total Sales Value: ${money(group.salesValue)}`,
-        `Gadi Rent: -${money(group.vehicleRent)}`,
-        `Labour Cost: -${money(group.labourCost)}`,
-        `Other Expenses: -${money(group.otherExpenses)}`,
-        `Total Amount: ${money(group.totalAmount)}`,
-        `Commission (${formatPercent(group.commissionPercent)}): -${money(group.commission)}`,
+        ...deductions.map((row) => `${row.english}: -${row.value}`),
+        `Total Deductions: -${money(deductionTotal)}`,
         `Net Payable: ${money(net)}`,
     ].join('\n');
 
@@ -319,6 +341,7 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         html,
         shareText,
         buildPdf: () => buildDocumentPdfBlob({
+            banner: context.banner,
             title: 'Vendor Commission Invoice',
             subtitle: pdfSafeText(group.vendorName),
             documentNo: number,
@@ -326,7 +349,14 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
             accentHex: context.accentHex,
             meta,
             tables: [{ columns: INVOICE_COLUMNS, rows: cells, summary: summaryRow }],
-            totals,
+            // Helvetica cannot set Urdu, so the printed slip carries the bilingual box and the
+            // PDF the English half of the very same rows.
+            totals: [
+                { label: 'Total Sales Value', value: money(group.salesValue) },
+                ...deductions.map((row) => ({ label: row.english, value: `- ${row.value}` })),
+                { label: 'Total Deductions', value: `- ${money(deductionTotal)}` },
+                { label: 'Net Payable To Vendor', value: money(net), strong: true },
+            ],
             note: group.rows.find((row) => row.note)?.note,
         }),
     };
@@ -410,6 +440,7 @@ export const buildSummaryReport = (groups: VendorGroup[], context: DocumentConte
                 summaryRow,
             ),
         ].join(''),
+        context.banner,
     );
 
     const shareText = [
@@ -429,6 +460,7 @@ export const buildSummaryReport = (groups: VendorGroup[], context: DocumentConte
         html,
         shareText,
         buildPdf: () => buildDocumentPdfBlob({
+            banner: context.banner,
             title: 'Vendor Commission - Summary Report',
             subtitle: pdfSafeText(scopeName),
             dateLabel: displayDate(sheetDate),
@@ -452,16 +484,12 @@ const DETAIL_SALE_COLUMNS = [
 ];
 
 const DETAIL_BREAKDOWN_COLUMNS = [
-    { label: 'Vegetable', width: 95 },
-    { label: 'Brought', width: 44, align: 'right' as const },
-    { label: 'Sold', width: 40, align: 'right' as const },
-    { label: 'Left', width: 40, align: 'right' as const },
-    { label: 'Sales Value', width: 64, align: 'right' as const },
-    { label: 'Expenses', width: 56, align: 'right' as const },
-    { label: 'Amount', width: 62, align: 'right' as const },
-    { label: 'Rate', width: 38, align: 'right' as const },
-    { label: 'Commission', width: 60, align: 'right' as const },
-    { label: 'Net', width: 16, align: 'right' as const },
+    { label: 'Vegetable', width: 150 },
+    { label: 'Brought', width: 64, align: 'right' as const },
+    { label: 'Sold', width: 60, align: 'right' as const },
+    { label: 'Left', width: 60, align: 'right' as const },
+    { label: 'Unit Rate', width: 86, align: 'right' as const },
+    { label: 'Sales Value', width: 95, align: 'right' as const },
 ];
 
 const EXPENSE_COLUMNS = [
@@ -515,32 +543,26 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             formatQuantity(row.broughtQuantity),
             formatQuantity(row.soldQuantity),
             formatQuantity(row.broughtQuantity - row.soldQuantity),
+            money(rateOf(row.salesValue, row.soldQuantity)),
             money(row.salesValue),
-            money(row.totalExpenses),
-            money(row.totalAmount),
-            formatPercent(row.commissionPercent),
-            money(row.commission),
-            money(row.totalAmount - row.commission),
         ]);
         const breakdownSummary = [
             'Vendor total',
             formatQuantity(group.broughtQuantity),
             formatQuantity(group.soldQuantity),
             formatQuantity(group.broughtQuantity - group.soldQuantity),
+            '',
             money(group.salesValue),
-            money(group.totalExpenses),
-            money(group.totalAmount),
-            formatPercent(group.commissionPercent),
-            money(group.commission),
-            money(netPayableOf(group)),
         ];
 
         const expenseRows = [
             ['Gadi rent', money(group.vehicleRent)],
             ['Labour cost', money(group.labourCost)],
             ['Other expenses', money(group.otherExpenses)],
+            [`Amount after expenses (${money(group.salesValue)} sales)`, money(group.totalAmount)],
+            [`Commission on it (${formatPercent(group.commissionPercent)})`, money(group.commission)],
         ];
-        const expenseSummary = ['Total expenses (already deducted from the amount)', money(group.totalExpenses)];
+        const expenseSummary = ['Net payable to vendor', money(netPayableOf(group))];
 
         // With one vendor the name is already in the banner, so the section headings drop it.
         const prefix = single ? '' : `${pdfSafeText(group.vendorName)} - `;
@@ -609,6 +631,7 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             ...htmlSections,
             htmlTotals(totals.map((total) => ({ label: total.label, value: total.value, grand: total.strong }))),
         ].join(''),
+        context.banner,
     );
 
     const shareText = [
@@ -620,7 +643,7 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             `${group.vendorName}:`,
             ...group.sales.map((sale) =>
                 `  ${displayTime(sale.time)} ${sale.productName} x${formatQuantity(sale.quantity)} @ ${money(sale.unitPrice)} -> ${sale.customerName || ANONYMOUS_CUSTOMER} = ${money(sale.totalPrice)}`),
-            `  Sales ${money(group.salesValue)} | Expenses ${money(group.totalExpenses)} | Amount ${money(group.totalAmount)} | Commission ${formatPercent(group.commissionPercent)} ${money(group.commission)} | Net ${money(netPayableOf(group))}`,
+            `  Sales ${money(group.salesValue)} | Gadi expenses ${money(group.totalExpenses)} | Amount ${money(group.totalAmount)} | Commission ${formatPercent(group.commissionPercent)} ${money(group.commission)} | Net ${money(netPayableOf(group))}`,
             '',
         ]),
         `Total Sales Value: ${money(grand.salesValue)}`,
@@ -636,6 +659,7 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
         html,
         shareText,
         buildPdf: () => buildDocumentPdfBlob({
+            banner: context.banner,
             title: 'Vendor Commission - Detail Report',
             subtitle: pdfSafeText(scopeName),
             dateLabel: displayDate(sheetDate),

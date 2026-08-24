@@ -160,6 +160,9 @@ const CustomerRecordsPage: React.FC = () => {
   const theme = useTheme();
   const dispatch = useDispatch<AppDispatch>();
   const { formatCurrency } = useAppCurrency();
+  const invoiceBanner = useSelector(
+    (state: RootState) => state.settings.app.invoiceBanner,
+  );
   const { transactions, loading } = useSelector(
     (state: RootState) => state.transactions,
   );
@@ -538,6 +541,14 @@ const CustomerRecordsPage: React.FC = () => {
         >
           <CardContent sx={{ p: 0 }}>
             <Box className="print-only" sx={{ display: "none", p: 2.5 }}>
+              {invoiceBanner && (
+                <Box
+                  component="img"
+                  src={invoiceBanner}
+                  alt=""
+                  sx={{ display: "block", mb: 2, maxWidth: "100%", maxHeight: 110 }}
+                />
+              )}
               <Typography variant="h5" fontWeight={900}>
                 Customer Records
               </Typography>
@@ -809,6 +820,16 @@ const CustomerRecordsPage: React.FC = () => {
           }}
         >
           <CardContent sx={{ p: 0 }}>
+            {invoiceBanner && (
+              <Box className="letterhead-print" sx={{ display: "none", px: 2.5, pt: 2.5 }}>
+                <Box
+                  component="img"
+                  src={invoiceBanner}
+                  alt=""
+                  sx={{ display: "block", maxWidth: "100%", maxHeight: 110 }}
+                />
+              </Box>
+            )}
             <Box
               className="no-print"
               sx={{
@@ -1264,6 +1285,7 @@ const CustomerRecordsPage: React.FC = () => {
                   width: 100%;
               }
               .no-print { display: none !important; }
+              .letterhead-print { display: block !important; }
               ${printingDayKey ? `[data-daykey]:not([data-daykey="${printingDayKey}"]) { display: none !important; }` : ""}
           }
           `}

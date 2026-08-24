@@ -51,6 +51,16 @@ import {
   XCircle,
 } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
+import {
+  bannerImageHtml,
+  pdfBanner,
+  pdfBannerBox,
+  pdfBannerObject,
+  pdfBlob,
+  pdfDrawBanner,
+} from "../../utils/invoiceBanner";
+
+const BANNER_NAME = "Im1";
 import type { RootState } from "../../store";
 import {
   addOrder,
@@ -257,6 +267,9 @@ const OrderDesk: React.FC = () => {
   const theme = useTheme();
   const { formatCurrency, currencySymbol } = useAppCurrency();
   const dispatch = useDispatch<AppDispatch>();
+  const invoiceBanner = useSelector(
+    (state: RootState) => state.settings.app.invoiceBanner,
+  );
   const { products } = useSelector((state: RootState) => state.inventory);
   const { user } = useSelector((state: RootState) => state.auth);
   const { orders } = useSelector((state: RootState) => state.orders);
@@ -1633,10 +1646,13 @@ const OrderDesk: React.FC = () => {
             .totals { width: 300px; margin-left: auto; }
             .total-row { padding: 7px 0; border-bottom: 1px solid #e5e7eb; }
             .note { margin-top: 16px; padding: 10px; border: 1px solid #bfdbfe; background: #eff6ff; }
+            .letterhead { margin-bottom: 14px; }
+            .letterhead img { max-height: 96px; max-width: 100%; display: block; }
           </style>
         </head>
         <body>
           <section class="invoice">
+            ${bannerImageHtml(invoiceBanner) ? `<div class="letterhead">${bannerImageHtml(invoiceBanner)}</div>` : ""}
             <div class="header">
               <div>
                 <div class="muted">Order Invoice</div>
@@ -1729,6 +1745,11 @@ const OrderDesk: React.FC = () => {
     const themePrimaryRgb = hexToPdfRgb(theme.palette.primary.main);
     const themeHeaderRgb = `${themePrimaryRgb} rg`;
     const themeHeaderStrokeRgb = `${themePrimaryRgb} RG`;
+    // The banner takes the wordmark's place in the header band and pushes the invoice's own
+    // titles to its right, so nothing below the band has to move.
+    const banner = pdfBanner(invoiceBanner);
+    const bannerBox = banner ? pdfBannerBox(banner, 150, 58) : null;
+    const headerTextX = bannerBox ? 72 + bannerBox.width + 18 : 72;
     const text = (
       value: unknown,
       x: number,
@@ -1774,8 +1795,10 @@ const OrderDesk: React.FC = () => {
     const commands: string[] = [
       rect(0, 0, 595, 842, "0.98 0.99 1 rg"),
       rect(40, 714, 515, 92, themeHeaderRgb),
-      text("ITEMHIVE", 72, 772, 18, true, "1 1 1 rg"),
-      text("Order Invoice", 72, 748, 11, false, "1 1 1 rg"),
+      ...(bannerBox
+        ? [pdfDrawBanner(BANNER_NAME, 72, 760 - bannerBox.height / 2, bannerBox.width, bannerBox.height)]
+        : [text("ITEMHIVE", 72, 772, 18, true, "1 1 1 rg")]),
+      text("Order Invoice", headerTextX, 748, 11, false, "1 1 1 rg"),
       rightText(`#${order.id}`, 518, 770, 18, true, "1 1 1 rg"),
       rightText(new Date(order.timestamp).toLocaleString(), 518, 748, 10, false, "1 1 1 rg"),
       rect(40, 594, 515, 96, "1 1 1 rg", themeHeaderStrokeRgb),
@@ -1843,10 +1866,11 @@ const OrderDesk: React.FC = () => {
     const objects = [
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>",
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >>${banner ? ` /XObject << /${BANNER_NAME} 7 0 R >>` : ""} >> /Contents 6 0 R >>`,
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+      ...(banner ? [pdfBannerObject(banner)] : []),
     ];
     let pdf = "%PDF-1.4\n";
     const offsets = [0];
@@ -1861,7 +1885,7 @@ const OrderDesk: React.FC = () => {
     });
     pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
 
-    return new Blob([pdf], { type: "application/pdf" });
+    return pdfBlob(pdf);
   };
 
   const buildInvoiceShareText = (order: Order) => {
@@ -3574,6 +3598,14 @@ const OrderDesk: React.FC = () => {
         <DialogContent dividers>
           {invoiceOrder && (
             <Stack spacing={2.5} id="invoice-print-area">
+              {invoiceBanner && (
+                <Box
+                  component="img"
+                  src={invoiceBanner}
+                  alt=""
+                  sx={{ display: "block", mx: "auto", maxWidth: "100%", maxHeight: 110 }}
+                />
+              )}
               <Box
                 sx={{
                   display: "flex",

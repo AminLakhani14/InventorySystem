@@ -75,7 +75,9 @@ app.use(helmet());
 app.use(compression());
 app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
-app.use(express.json());
+// The invoice banner travels as a base64 JPEG inside the settings body, which is far past the
+// 100kb express allows by default.
+app.use(express.json({ limit: '4mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // ── Static Files ─────────────────────────────────────────────

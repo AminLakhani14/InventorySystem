@@ -38,6 +38,7 @@ import useAppCurrency from '../../hooks/useAppCurrency';
 const ReduceStock: React.FC = () => {
     const dispatch = useDispatch<AppDispatch>();
     const { products } = useSelector((state: RootState) => state.inventory);
+    const invoiceBanner = useSelector((state: RootState) => state.settings.app.invoiceBanner);
     const { user } = useSelector((state: RootState) => state.auth);
     const { formatCurrency } = useAppCurrency();
 
@@ -269,6 +270,10 @@ const ReduceStock: React.FC = () => {
                     {lastTx && (
                         <Box sx={{ p: 2 }}>
                             <Box sx={{ textAlign: 'center', mb: 4 }}>
+                                {invoiceBanner && (
+                                    <Box component="img" src={invoiceBanner} alt=""
+                                        sx={{ display: 'block', mx: 'auto', mb: 2, maxWidth: '100%', maxHeight: 110 }} />
+                                )}
                                 <Typography variant="h4" fontWeight={900} color="primary.main">ItemHive</Typography>
                                 <Typography variant="body2" color="text.secondary">Inventory Management Solutions</Typography>
                             </Box>

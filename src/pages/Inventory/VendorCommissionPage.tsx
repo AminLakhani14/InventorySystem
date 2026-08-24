@@ -11,7 +11,6 @@ import {
     DialogActions,
     DialogContent,
     DialogTitle,
-    Divider,
     IconButton,
     Menu,
     MenuItem,
@@ -48,7 +47,9 @@ import {
     WalletCards,
     X,
 } from 'lucide-react';
+import { useSelector } from 'react-redux';
 import api from '../../api/axios';
+import type { RootState } from '../../store';
 import { useAppCurrency } from '../../hooks/useAppCurrency';
 import { downloadBlob } from '../../utils/documentPdf';
 import { printHtmlDocument, shareDocument } from '../../utils/documentShare';
@@ -57,6 +58,7 @@ import {
     buildDetailReport,
     buildSummaryReport,
     buildVendorInvoice,
+    deductionRows,
     displayTime,
     formatPercent,
     invoiceNumber,
@@ -104,10 +106,12 @@ const shiftDate = (value: string, days: number) => {
 };
 
 const rowKey = (row: CommissionRow) => `${row.vendorId}::${row.productId}`;
+const roundMoney = (value: number) => Math.round(value * 100) / 100;
 const formatQuantity = (value: number) => Number(value.toFixed(2)).toLocaleString();
 
 const VendorCommissionPage: React.FC = () => {
     const { formatCurrency } = useAppCurrency();
+    const invoiceBanner = useSelector((state: RootState) => state.settings.app.invoiceBanner);
     const [date, setDate] = React.useState(() => toInputDate(new Date()));
     const [sheet, setSheet] = React.useState<CommissionSheet | null>(null);
     const [loading, setLoading] = React.useState(true);
@@ -122,6 +126,9 @@ const VendorCommissionPage: React.FC = () => {
     const [reportMenu, setReportMenu] = React.useState<{ anchor: HTMLElement; vendorId: string } | null>(null);
     const [sharingKey, setSharingKey] = React.useState('');
     const theme = useTheme();
+
+    // Expenses come off the vendor's amount, so they read as deductions on the sheet.
+    const expenseText = (value: number) => (value ? `- ${formatCurrency(value)}` : formatCurrency(0));
 
     const loadSheet = React.useCallback(async () => {
         setLoading(true);
@@ -152,10 +159,16 @@ const VendorCommissionPage: React.FC = () => {
             || row.vendorPhone.toLocaleLowerCase().includes(query));
     }, [rows, searchQuery]);
 
-    // Every vegetable of a vendor sells at its own price and carries its own slice of the
-    // gadi's costs, so the vendor's day figure is the sum of all their lines. Summing the
-    // expenses off the rows rather than off the vendor's purchase orders keeps a filtered
-    // sheet honest: hide half the vegetables and the expenses shown drop with them.
+    const expensesByVendor = React.useMemo(
+        () => new Map((sheet?.expenses ?? []).map((entry) => [entry.vendorId, entry])),
+        [sheet],
+    );
+
+    // Every vegetable of a vendor sells at its own price, so the vendor's sales figure is the
+    // sum of their lines — but the gadi's costs are not: they are booked once for the delivery
+    // and come off that sum in one go, with the commission charged on what is left. Taking them
+    // from the vendor's purchase orders rather than off the rows keeps a searched sheet honest
+    // too: hiding half the vegetables does not make the gadi any cheaper.
     const vendorGroups = React.useMemo<VendorGroup[]>(() => {
         const salesByVendor = new Map<string, SaleLine[]>();
         (sheet?.sales ?? []).forEach((sale) => {
@@ -166,6 +179,7 @@ const VendorCommissionPage: React.FC = () => {
 
         const groups = new Map<string, VendorGroup>();
         filteredRows.forEach((row) => {
+            const booked = expensesByVendor.get(row.vendorId);
             const group = groups.get(row.vendorId) || {
                 vendorId: row.vendorId,
                 vendorName: row.vendorName,
@@ -177,23 +191,18 @@ const VendorCommissionPage: React.FC = () => {
                 salesValue: 0,
                 totalAmount: 0,
                 commission: 0,
-                vehicleRent: 0,
-                labourCost: 0,
-                otherExpenses: 0,
-                totalExpenses: 0,
-                // Every row of a vendor is charged at their purchase order's rate.
-                commissionPercent: row.commissionPercent,
+                // What the gadi cost, whole and undivided.
+                vehicleRent: booked?.vehicleRent ?? 0,
+                labourCost: booked?.labourCost ?? 0,
+                otherExpenses: booked?.otherExpenses ?? 0,
+                totalExpenses: booked?.totalExpenses ?? 0,
+                // The rate the vendor's purchase order set for the day.
+                commissionPercent: booked?.commissionPercent ?? row.commissionPercent,
             };
             group.rows.push(row);
             group.broughtQuantity += row.broughtQuantity;
             group.soldQuantity += row.soldQuantity;
             group.salesValue += row.salesValue;
-            group.vehicleRent += row.vehicleRent;
-            group.labourCost += row.labourCost;
-            group.otherExpenses += row.otherExpenses;
-            group.totalExpenses += row.totalExpenses;
-            group.totalAmount += row.totalAmount;
-            group.commission += row.commission;
             groups.set(row.vendorId, group);
         });
 
@@ -202,10 +211,12 @@ const VendorCommissionPage: React.FC = () => {
         groups.forEach((group) => {
             const visibleProducts = new Set(group.rows.map((row) => row.productId));
             group.sales = (salesByVendor.get(group.vendorId) ?? []).filter((sale) => visibleProducts.has(sale.productId));
+            group.totalAmount = roundMoney(group.salesValue - group.totalExpenses);
+            group.commission = roundMoney((group.totalAmount * group.commissionPercent) / 100);
         });
 
         return Array.from(groups.values());
-    }, [filteredRows, sheet]);
+    }, [expensesByVendor, filteredRows, sheet]);
 
     const vendorTotals = React.useMemo(
         () => new Map(vendorGroups.map((group) => [group.vendorId, group])),
@@ -231,36 +242,40 @@ const VendorCommissionPage: React.FC = () => {
     }, [invoiceVendorId, reportVendorId, vendorTotals]);
 
     // The figures are worked out from the day's orders and sales rather than typed, so saving
-    // signs the row off: it records what the sheet said at that moment, and the row goes back
-    // to needing a save the moment a later sale or a rate change moves the numbers.
-    const saveRow = async (row: CommissionRow) => {
-        const key = rowKey(row);
-        setSavingKey(key);
+    // signs the gadi off: it records what each vegetable on it sold for at that moment, and the
+    // vendor goes back to needing a save as soon as a later sale moves any of those numbers.
+    // The record stays per vegetable because that is the shape the reports read it back in.
+    const saveVendor = async (group: VendorGroup) => {
+        setSavingKey(group.vendorId);
         setError('');
         try {
-            const response = await api.post<{ updatedByName?: string }>('/vendor-commissions', {
+            const saved = await Promise.all(group.rows.map((row) => api.post<{ updatedByName?: string }>('/vendor-commissions', {
                 date,
                 vendorId: row.vendorId,
                 productId: row.productId,
-                totalAmount: row.totalAmount,
+                // A vegetable line is worth what it sold for; the gadi's expenses and the
+                // commission on them are settled once against the vendor's total instead.
+                totalAmount: row.salesValue,
                 commissionPercent: row.commissionPercent,
-                commission: row.commission,
-            });
+                commission: 0,
+            })));
+            const updatedByName = saved.find((response) => response.data?.updatedByName)?.data.updatedByName || '';
+            const signedOff = new Set(group.rows.map((row) => rowKey(row)));
             setSheet((current) => current && {
                 ...current,
-                rows: current.rows.map((entry) => (rowKey(entry) === key
+                rows: current.rows.map((entry) => (signedOff.has(rowKey(entry))
                     ? {
                         ...entry,
                         isSaved: true,
                         isUpToDate: true,
-                        updatedByName: response.data?.updatedByName || entry.updatedByName,
+                        updatedByName: updatedByName || entry.updatedByName,
                     }
                     : entry)),
             });
-            setToast(`Saved ${row.vendorName} — ${row.productName}`);
+            setToast(`Saved ${group.vendorName} — ${group.rows.length} ${group.rows.length === 1 ? 'vegetable' : 'vegetables'}`);
         } catch (requestError: unknown) {
             const message = (requestError as { response?: { data?: { message?: string } } })?.response?.data?.message;
-            setError(message || 'Unable to save this commission entry.');
+            setError(message || 'Unable to save this vendor commission.');
         } finally {
             setSavingKey('');
         }
@@ -270,6 +285,7 @@ const VendorCommissionPage: React.FC = () => {
         sheetDate: sheet?.date || date,
         money: formatCurrency,
         accentHex: theme.palette.primary.main,
+        banner: invoiceBanner,
     };
 
     const invoiceGroup = vendorGroups.find((group) => group.vendorId === invoiceVendorId) || null;
@@ -482,7 +498,7 @@ const VendorCommissionPage: React.FC = () => {
                 </Card>
             ) : (
                 <TableContainer component={Paper} sx={{ borderRadius: 3 }}>
-                    <Table sx={{ minWidth: 1280 }}>
+                    <Table sx={{ minWidth: 1420 }}>
                         <TableHead>
                             <TableRow sx={{ bgcolor: 'action.hover' }}>
                                 <TableCell>Vendor</TableCell>
@@ -491,42 +507,42 @@ const VendorCommissionPage: React.FC = () => {
                                 <TableCell align="right">Sold</TableCell>
                                 <TableCell align="right">Remaining</TableCell>
                                 <TableCell align="right">Sales Value</TableCell>
-                                <TableCell align="right">Expenses</TableCell>
+                                <TableCell align="right">Gadi Rent</TableCell>
+                                <TableCell align="right">Labour</TableCell>
+                                <TableCell align="right">Other Expense</TableCell>
                                 <TableCell align="right">Total Amount</TableCell>
                                 <TableCell align="right">Commission %</TableCell>
-                                <TableCell align="right">Commission</TableCell>
                                 <TableCell align="right">Net</TableCell>
                                 <TableCell align="center">Save</TableCell>
                             </TableRow>
                         </TableHead>
                         <TableBody>
-                            {filteredRows.map((row, index) => {
-                                const key = rowKey(row);
-                                const remaining = row.broughtQuantity - row.soldQuantity;
-                                const isFirstOfVendor = index === 0 || filteredRows[index - 1].vendorId !== row.vendorId;
-                                const isLastOfVendor = index === filteredRows.length - 1 || filteredRows[index + 1].vendorId !== row.vendorId;
-                                const vendorTotal = vendorTotals.get(row.vendorId);
+                            {/* A gadi is one delivery: its costs, its rate and its commission belong to the
+                                whole load, so the sheet gives each vendor a single line and leaves the
+                                vegetable-by-vegetable breakdown to the invoice and the reports. */}
+                            {vendorGroups.map((group) => {
+                                const remaining = group.broughtQuantity - group.soldQuantity;
+                                // The gadi is signed off as a whole, so it only reads as settled once
+                                // every vegetable that came on it has been recorded.
+                                const isSaved = group.rows.every((row) => row.isSaved);
+                                const isUpToDate = group.rows.every((row) => row.isUpToDate);
+                                const signedBy = group.rows.find((row) => row.updatedByName)?.updatedByName || '';
                                 return (
-                                    <React.Fragment key={key}>
-                                    <TableRow hover>
+                                    <TableRow key={group.vendorId} hover>
                                         <TableCell>
-                                            {isFirstOfVendor ? (
-                                                <>
-                                                    <Typography fontWeight={800}>{row.vendorName}</Typography>
-                                                    {row.vendorPhone && <Typography variant="caption" color="text.secondary">{row.vendorPhone}</Typography>}
-                                                </>
-                                            ) : (
-                                                <Typography variant="caption" color="text.secondary">↳ {row.vendorName}</Typography>
-                                            )}
+                                            <Typography fontWeight={800}>{group.vendorName}</Typography>
+                                            {group.vendorPhone && <Typography variant="caption" color="text.secondary">{group.vendorPhone}</Typography>}
                                         </TableCell>
                                         <TableCell>
-                                            <Typography variant="body2" fontWeight={700}>{row.productName}</Typography>
-                                            {row.availableQuantity > 0 && (
-                                                <Typography variant="caption" color="text.secondary">{formatQuantity(row.availableQuantity)} in vendor stock now</Typography>
-                                            )}
+                                            <Typography variant="body2" fontWeight={700}>
+                                                {group.rows.length} {group.rows.length === 1 ? 'vegetable' : 'vegetables'}
+                                            </Typography>
+                                            <Typography variant="caption" color="text.secondary">
+                                                {group.rows.map((row) => row.productName).join(' · ')}
+                                            </Typography>
                                         </TableCell>
-                                        <TableCell align="right">{formatQuantity(row.broughtQuantity)}</TableCell>
-                                        <TableCell align="right">{formatQuantity(row.soldQuantity)}</TableCell>
+                                        <TableCell align="right">{formatQuantity(group.broughtQuantity)}</TableCell>
+                                        <TableCell align="right">{formatQuantity(group.soldQuantity)}</TableCell>
                                         <TableCell align="right">
                                             <Chip
                                                 size="small"
@@ -535,130 +551,90 @@ const VendorCommissionPage: React.FC = () => {
                                                 label={formatQuantity(remaining)}
                                             />
                                         </TableCell>
-                                        <TableCell align="right">{formatCurrency(row.salesValue)}</TableCell>
+                                        <TableCell align="right"><Typography fontWeight={800}>{formatCurrency(group.salesValue)}</Typography></TableCell>
+                                        <TableCell align="right">{expenseText(group.vehicleRent)}</TableCell>
+                                        <TableCell align="right">{expenseText(group.labourCost)}</TableCell>
+                                        <TableCell align="right">{expenseText(group.otherExpenses)}</TableCell>
                                         <TableCell align="right">
-                                            <Tooltip title={`Gadi ${formatCurrency(row.vehicleRent)} · Labour ${formatCurrency(row.labourCost)} · Other ${formatCurrency(row.otherExpenses)}`}>
-                                                <Typography variant="body2" component="span" sx={{ borderBottom: '1px dotted', borderColor: 'divider', cursor: 'help' }}>
-                                                    {row.totalExpenses ? `- ${formatCurrency(row.totalExpenses)}` : formatCurrency(0)}
-                                                </Typography>
-                                            </Tooltip>
+                                            <Typography fontWeight={800}>{formatCurrency(group.totalAmount)}</Typography>
+                                            <Typography variant="caption" color="text.secondary">sales less gadi expenses</Typography>
                                         </TableCell>
                                         <TableCell align="right">
-                                            <Typography fontWeight={800}>{formatCurrency(row.totalAmount)}</Typography>
-                                            <Typography variant="caption" color="text.secondary">sales less expenses</Typography>
+                                            <Typography fontWeight={800}>{formatPercent(group.commissionPercent)}</Typography>
+                                            <Typography variant="caption" color="text.secondary" display="block">{formatCurrency(group.commission)} commission</Typography>
                                         </TableCell>
                                         <TableCell align="right">
-                                            <Typography fontWeight={800}>{formatPercent(row.commissionPercent)}</Typography>
-                                            <Typography variant="caption" color="text.secondary" display="block">purchase order rate</Typography>
-                                        </TableCell>
-                                        <TableCell align="right">
-                                            <Typography fontWeight={800}>{formatCurrency(row.commission)}</Typography>
-                                        </TableCell>
-                                        <TableCell align="right">
-                                            <Typography fontWeight={900}>{formatCurrency(row.totalAmount - row.commission)}</Typography>
-                                            {row.isSaved && row.updatedByName && (
-                                                <Typography variant="caption" color="text.secondary">by {row.updatedByName}</Typography>
+                                            <Typography fontWeight={900} color="primary.main">{formatCurrency(netPayableOf(group))}</Typography>
+                                            {isSaved && signedBy && (
+                                                <Typography variant="caption" color="text.secondary">by {signedBy}</Typography>
                                             )}
                                         </TableCell>
                                         <TableCell align="center">
-                                            <Tooltip title={row.isSaved && !row.isUpToDate ? 'The sheet has moved since this row was saved' : ''}>
-                                                <span>
-                                                    <Button
-                                                        size="small"
-                                                        variant={row.isUpToDate ? 'outlined' : 'contained'}
-                                                        disabled={savingKey === key}
-                                                        startIcon={savingKey === key ? <CircularProgress size={14} color="inherit" /> : <Save size={16} />}
-                                                        onClick={() => saveRow(row)}
-                                                    >
-                                                        {row.isUpToDate ? 'Saved' : row.isSaved ? 'Update' : 'Save'}
-                                                    </Button>
-                                                </span>
-                                            </Tooltip>
-                                        </TableCell>
-                                    </TableRow>
-                                    {isLastOfVendor && vendorTotal && (
-                                        <TableRow sx={{ bgcolor: 'action.selected' }}>
-                                            <TableCell colSpan={5}>
-                                                <Typography fontWeight={800}>{row.vendorName} — Vendor Total</Typography>
-                                                <Typography variant="caption" color="text.secondary">
-                                                    {vendorTotal.rows.length} {vendorTotal.rows.length === 1 ? 'vegetable' : 'vegetables'} · {vendorTotal.sales.length} {vendorTotal.sales.length === 1 ? 'sale' : 'sales'} on this day
-                                                </Typography>
-                                            </TableCell>
-                                            <TableCell align="right"><Typography fontWeight={800}>{formatCurrency(vendorTotal.salesValue)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={800}>{vendorTotal.totalExpenses ? `- ${formatCurrency(vendorTotal.totalExpenses)}` : formatCurrency(0)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={800}>{formatCurrency(vendorTotal.totalAmount)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={800}>{formatPercent(vendorTotal.commissionPercent)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={800}>{formatCurrency(vendorTotal.commission)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900} color="primary.main">{formatCurrency(netPayableOf(vendorTotal))}</Typography></TableCell>
-                                            <TableCell align="center">
-                                                <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center">
-                                                    <Tooltip title={`Invoice for ${row.vendorName}`}>
+                                            <Stack direction="row" spacing={0.5} justifyContent="center" alignItems="center">
+                                                <Tooltip title={isSaved && !isUpToDate ? 'The day has moved since this gadi was signed off' : 'Sign this gadi off at what its vegetables sold for'}>
+                                                    <span>
                                                         <Button
                                                             size="small"
-                                                            variant="contained"
-                                                            color="secondary"
-                                                            startIcon={<ReceiptText size={16} />}
-                                                            onClick={() => setInvoiceVendorId(row.vendorId)}
+                                                            variant={isUpToDate ? 'outlined' : 'contained'}
+                                                            disabled={savingKey === group.vendorId}
+                                                            startIcon={savingKey === group.vendorId ? <CircularProgress size={14} color="inherit" /> : <Save size={16} />}
+                                                            onClick={() => saveVendor(group)}
                                                         >
-                                                            Invoice
+                                                            {isUpToDate ? 'Saved' : isSaved ? 'Update' : 'Save'}
                                                         </Button>
-                                                    </Tooltip>
-                                                    <Tooltip title={`Reports for ${row.vendorName}`}>
-                                                        <IconButton
-                                                            size="small"
-                                                            onClick={(event) => setReportMenu({ anchor: event.currentTarget, vendorId: row.vendorId })}
-                                                        >
-                                                            <FileText size={16} />
-                                                        </IconButton>
-                                                    </Tooltip>
-                                                </Stack>
-                                            </TableCell>
-                                        </TableRow>
-                                    )}
-                                    {isLastOfVendor && vendorTotal && (
-                                        <TableRow sx={{ bgcolor: 'action.selected' }}>
-                                            <TableCell colSpan={10}>
-                                                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                                                    <Typography variant="body2" fontWeight={700}>Day expenses</Typography>
-                                                    <Chip size="small" variant="outlined" icon={<Truck size={14} />} label={`Gadi Rent ${formatCurrency(vendorTotal.vehicleRent)}`} />
-                                                    <Chip size="small" variant="outlined" label={`Labour ${formatCurrency(vendorTotal.labourCost)}`} />
-                                                    <Chip size="small" variant="outlined" label={`Other ${formatCurrency(vendorTotal.otherExpenses)}`} />
-                                                    <Typography variant="caption" color="text.secondary">from this vendor's purchase orders · already taken off the amount above</Typography>
-                                                </Stack>
-                                            </TableCell>
-                                            <TableCell align="right">
-                                                <Typography variant="caption" color="text.secondary" display="block">Net payable</Typography>
-                                                <Typography fontWeight={900} color="primary.main">{formatCurrency(netPayableOf(vendorTotal))}</Typography>
-                                            </TableCell>
-                                            <TableCell />
-                                        </TableRow>
-                                    )}
-                                    </React.Fragment>
+                                                    </span>
+                                                </Tooltip>
+                                                <Tooltip title={`Invoice for ${group.vendorName}`}>
+                                                    <Button
+                                                        size="small"
+                                                        variant="contained"
+                                                        color="secondary"
+                                                        startIcon={<ReceiptText size={16} />}
+                                                        onClick={() => setInvoiceVendorId(group.vendorId)}
+                                                    >
+                                                        Invoice
+                                                    </Button>
+                                                </Tooltip>
+                                                <Tooltip title={`Reports for ${group.vendorName}`}>
+                                                    <IconButton
+                                                        size="small"
+                                                        onClick={(event) => setReportMenu({ anchor: event.currentTarget, vendorId: group.vendorId })}
+                                                    >
+                                                        <FileText size={16} />
+                                                    </IconButton>
+                                                </Tooltip>
+                                            </Stack>
+                                        </TableCell>
+                                    </TableRow>
                                 );
                             })}
                             {!filteredRows.length && (
-                                <TableRow><TableCell colSpan={12} align="center" sx={{ py: 6 }}><Typography color="text.secondary">No row matches “{searchQuery.trim()}”.</Typography></TableCell></TableRow>
+                                <TableRow><TableCell colSpan={13} align="center" sx={{ py: 6 }}><Typography color="text.secondary">No vendor matches “{searchQuery.trim()}”.</Typography></TableCell></TableRow>
                             )}
                             {Boolean(filteredRows.length) && (
                                 <>
                                     <TableRow sx={{ bgcolor: 'action.hover' }}>
                                         <TableCell colSpan={5}><Typography fontWeight={900}>Day Total</Typography></TableCell>
                                         <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(liveTotals.salesValue)}</Typography></TableCell>
-                                        <TableCell align="right"><Typography fontWeight={900}>{liveTotals.totalExpenses ? `- ${formatCurrency(liveTotals.totalExpenses)}` : formatCurrency(0)}</Typography></TableCell>
+                                        <TableCell align="right"><Typography fontWeight={900}>{expenseText(liveTotals.vehicleRent)}</Typography></TableCell>
+                                        <TableCell align="right"><Typography fontWeight={900}>{expenseText(liveTotals.labourCost)}</Typography></TableCell>
+                                        <TableCell align="right"><Typography fontWeight={900}>{expenseText(liveTotals.otherExpenses)}</Typography></TableCell>
                                         <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(liveTotals.totalAmount)}</Typography></TableCell>
-                                        <TableCell align="right"><Typography fontWeight={900}>{formatPercent(percentOfAmount(liveTotals.commission, liveTotals.totalAmount))}</Typography></TableCell>
-                                        <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(liveTotals.commission)}</Typography></TableCell>
+                                        <TableCell align="right">
+                                            <Typography fontWeight={900}>{formatPercent(percentOfAmount(liveTotals.commission, liveTotals.totalAmount))}</Typography>
+                                            <Typography variant="caption" color="text.secondary" display="block">{formatCurrency(liveTotals.commission)} commission</Typography>
+                                        </TableCell>
                                         <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(netPayableOf(liveTotals))}</Typography></TableCell>
                                         <TableCell />
                                     </TableRow>
                                     <TableRow sx={{ bgcolor: 'action.hover' }}>
-                                        <TableCell colSpan={10}>
+                                        <TableCell colSpan={11}>
                                             <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
                                                 <Typography fontWeight={900}>Day Expenses</Typography>
                                                 <Chip size="small" variant="outlined" icon={<Truck size={14} />} label={`Gadi Rent ${formatCurrency(liveTotals.vehicleRent)}`} />
                                                 <Chip size="small" variant="outlined" label={`Labour ${formatCurrency(liveTotals.labourCost)}`} />
                                                 <Chip size="small" variant="outlined" label={`Other ${formatCurrency(liveTotals.otherExpenses)}`} />
-                                                <Typography variant="caption" color="text.secondary">total {formatCurrency(liveTotals.totalExpenses)} · already taken off the amount above</Typography>
+                                                <Typography variant="caption" color="text.secondary">total {formatCurrency(liveTotals.totalExpenses)} · each gadi charged once, then taken off its own vendor's amount</Typography>
                                             </Stack>
                                         </TableCell>
                                         <TableCell align="right">
@@ -714,12 +690,8 @@ const VendorCommissionPage: React.FC = () => {
                                             <TableCell align="right">Brought</TableCell>
                                             <TableCell align="right">Sold</TableCell>
                                             <TableCell align="right">Left</TableCell>
+                                            <TableCell align="right">Unit Rate</TableCell>
                                             <TableCell align="right">Sales Value</TableCell>
-                                            <TableCell align="right">Expenses</TableCell>
-                                            <TableCell align="right">Total Amount</TableCell>
-                                            <TableCell align="right">Rate</TableCell>
-                                            <TableCell align="right">Commission</TableCell>
-                                            <TableCell align="right">Net</TableCell>
                                         </TableRow>
                                     </TableHead>
                                     <TableBody>
@@ -729,12 +701,8 @@ const VendorCommissionPage: React.FC = () => {
                                                 <TableCell align="right">{formatQuantity(row.broughtQuantity)}</TableCell>
                                                 <TableCell align="right">{formatQuantity(row.soldQuantity)}</TableCell>
                                                 <TableCell align="right">{formatQuantity(row.broughtQuantity - row.soldQuantity)}</TableCell>
+                                                <TableCell align="right">{formatCurrency(rateOf(row.salesValue, row.soldQuantity))}</TableCell>
                                                 <TableCell align="right">{formatCurrency(row.salesValue)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.totalExpenses)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.totalAmount)}</TableCell>
-                                                <TableCell align="right">{formatPercent(row.commissionPercent)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.commission)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.totalAmount - row.commission)}</TableCell>
                                             </TableRow>
                                         ))}
                                         <TableRow sx={{ bgcolor: 'action.selected' }}>
@@ -742,31 +710,51 @@ const VendorCommissionPage: React.FC = () => {
                                             <TableCell align="right"><Typography fontWeight={900}>{formatQuantity(invoiceGroup.broughtQuantity)}</Typography></TableCell>
                                             <TableCell align="right"><Typography fontWeight={900}>{formatQuantity(invoiceGroup.soldQuantity)}</Typography></TableCell>
                                             <TableCell align="right"><Typography fontWeight={900}>{formatQuantity(invoiceGroup.broughtQuantity - invoiceGroup.soldQuantity)}</Typography></TableCell>
+                                            <TableCell />
                                             <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(invoiceGroup.salesValue)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(invoiceGroup.totalExpenses)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(invoiceGroup.totalAmount)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatPercent(invoiceGroup.commissionPercent)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(invoiceGroup.commission)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900} color="primary.main">{formatCurrency(netPayableOf(invoiceGroup))}</Typography></TableCell>
                                         </TableRow>
                                     </TableBody>
                                 </Table>
                             </TableContainer>
+                            {/* The mandi's own slip keeps one boxed column of deductions —
+                                کمیشن, کرایہ, مزدوری, M.T — under the day's sales, totals them and
+                                pays out the rest. The preview follows it so the paper and the
+                                screen read the same way. */}
                             <Stack alignItems="flex-end" sx={{ mt: 2 }}>
-                                <Box sx={{ width: 320 }}>
-                                    <Stack direction="row" justifyContent="space-between" sx={{ py: 0.75 }}><Typography variant="body2">Total Sales Value</Typography><Typography fontWeight={800}>{formatCurrency(invoiceGroup.salesValue)}</Typography></Stack>
-                                    <Divider />
-                                    <Stack direction="row" justifyContent="space-between" sx={{ py: 0.75 }}><Typography variant="body2">Gadi Rent</Typography><Typography fontWeight={800}>- {formatCurrency(invoiceGroup.vehicleRent)}</Typography></Stack>
-                                    <Divider />
-                                    <Stack direction="row" justifyContent="space-between" sx={{ py: 0.75 }}><Typography variant="body2">Labour Cost</Typography><Typography fontWeight={800}>- {formatCurrency(invoiceGroup.labourCost)}</Typography></Stack>
-                                    <Divider />
-                                    <Stack direction="row" justifyContent="space-between" sx={{ py: 0.75 }}><Typography variant="body2">Other Expenses</Typography><Typography fontWeight={800}>- {formatCurrency(invoiceGroup.otherExpenses)}</Typography></Stack>
-                                    <Divider />
-                                    <Stack direction="row" justifyContent="space-between" sx={{ py: 0.75 }}><Typography variant="body2" fontWeight={700}>Total Amount</Typography><Typography fontWeight={800}>{formatCurrency(invoiceGroup.totalAmount)}</Typography></Stack>
-                                    <Divider />
-                                    <Stack direction="row" justifyContent="space-between" sx={{ py: 0.75 }}><Typography variant="body2">Commission ({formatPercent(invoiceGroup.commissionPercent)})</Typography><Typography fontWeight={800}>- {formatCurrency(invoiceGroup.commission)}</Typography></Stack>
-                                    <Divider />
-                                    <Stack direction="row" justifyContent="space-between" sx={{ py: 1 }}><Typography fontWeight={900}>Net Payable To Vendor</Typography><Typography fontWeight={900} color="primary.main">{formatCurrency(netPayableOf(invoiceGroup))}</Typography></Stack>
+                                <Box sx={{ width: 360, borderRadius: 2, overflow: 'hidden', border: '1px solid', borderColor: 'primary.main' }}>
+                                    <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1.5, py: 1, bgcolor: 'action.hover' }}>
+                                        <Box>
+                                            <Typography fontWeight={800} color="primary.main">کل فروخت</Typography>
+                                            <Typography variant="caption" color="text.secondary">Sales value</Typography>
+                                        </Box>
+                                        <Typography fontWeight={800}>{formatCurrency(invoiceGroup.salesValue)}</Typography>
+                                    </Stack>
+                                    {deductionRows(invoiceGroup, formatCurrency).map((row) => (
+                                        <Stack key={row.english} direction="row" justifyContent="space-between" alignItems="center"
+                                            sx={{ px: 1.5, py: 1, borderTop: '1px solid', borderColor: 'divider' }}>
+                                            <Box>
+                                                <Typography fontWeight={800} color="primary.main">{row.urdu}</Typography>
+                                                <Typography variant="caption" color="text.secondary">{row.english}</Typography>
+                                            </Box>
+                                            <Typography fontWeight={700}>- {row.value}</Typography>
+                                        </Stack>
+                                    ))}
+                                    <Stack direction="row" justifyContent="space-between" alignItems="center"
+                                        sx={{ px: 1.5, py: 1, borderTop: '1px solid', borderColor: 'divider', bgcolor: 'action.hover' }}>
+                                        <Box>
+                                            <Typography fontWeight={800} color="primary.main">ٹوٹل</Typography>
+                                            <Typography variant="caption" color="text.secondary">Total deductions</Typography>
+                                        </Box>
+                                        <Typography fontWeight={800}>- {formatCurrency(invoiceGroup.commission + invoiceGroup.totalExpenses)}</Typography>
+                                    </Stack>
+                                    <Stack direction="row" justifyContent="space-between" alignItems="center"
+                                        sx={{ px: 1.5, py: 1.25, bgcolor: 'primary.main', color: 'primary.contrastText' }}>
+                                        <Box>
+                                            <Typography fontWeight={900}>قابل ادائیگی</Typography>
+                                            <Typography variant="caption" sx={{ opacity: .85 }}>Net payable to vendor</Typography>
+                                        </Box>
+                                        <Typography fontWeight={900}>{formatCurrency(netPayableOf(invoiceGroup))}</Typography>
+                                    </Stack>
                                 </Box>
                             </Stack>
                         </>
@@ -895,12 +883,8 @@ const VendorCommissionPage: React.FC = () => {
                                             <TableCell align="right">Brought</TableCell>
                                             <TableCell align="right">Sold</TableCell>
                                             <TableCell align="right">Left</TableCell>
+                                            <TableCell align="right">Unit Rate</TableCell>
                                             <TableCell align="right">Sales Value</TableCell>
-                                            <TableCell align="right">Expenses</TableCell>
-                                            <TableCell align="right">Total Amount</TableCell>
-                                            <TableCell align="right">Rate</TableCell>
-                                            <TableCell align="right">Commission</TableCell>
-                                            <TableCell align="right">Net</TableCell>
                                         </TableRow>
                                     </TableHead>
                                     <TableBody>
@@ -910,12 +894,8 @@ const VendorCommissionPage: React.FC = () => {
                                                 <TableCell align="right">{formatQuantity(row.broughtQuantity)}</TableCell>
                                                 <TableCell align="right">{formatQuantity(row.soldQuantity)}</TableCell>
                                                 <TableCell align="right">{formatQuantity(row.broughtQuantity - row.soldQuantity)}</TableCell>
+                                                <TableCell align="right">{formatCurrency(rateOf(row.salesValue, row.soldQuantity))}</TableCell>
                                                 <TableCell align="right">{formatCurrency(row.salesValue)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.totalExpenses)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.totalAmount)}</TableCell>
-                                                <TableCell align="right">{formatPercent(row.commissionPercent)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.commission)}</TableCell>
-                                                <TableCell align="right">{formatCurrency(row.totalAmount - row.commission)}</TableCell>
                                             </TableRow>
                                         ))}
                                         <TableRow sx={{ bgcolor: 'action.selected' }}>
@@ -923,27 +903,29 @@ const VendorCommissionPage: React.FC = () => {
                                             <TableCell align="right"><Typography fontWeight={900}>{formatQuantity(group.broughtQuantity)}</Typography></TableCell>
                                             <TableCell align="right"><Typography fontWeight={900}>{formatQuantity(group.soldQuantity)}</Typography></TableCell>
                                             <TableCell align="right"><Typography fontWeight={900}>{formatQuantity(group.broughtQuantity - group.soldQuantity)}</Typography></TableCell>
+                                            <TableCell />
                                             <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(group.salesValue)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(group.totalExpenses)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(group.totalAmount)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatPercent(group.commissionPercent)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(group.commission)}</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900} color="primary.main">{formatCurrency(netPayableOf(group))}</Typography></TableCell>
                                         </TableRow>
                                     </TableBody>
                                 </Table>
                             </TableContainer>
 
-                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>Expenses (from purchase orders)</Typography>
+                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>Gadi expenses and commission (from purchase orders)</Typography>
                             <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, mt: 0.5 }}>
                                 <Table size="small">
                                     <TableBody>
-                                        <TableRow><TableCell>Gadi rent</TableCell><TableCell align="right">{formatCurrency(group.vehicleRent)}</TableCell></TableRow>
-                                        <TableRow><TableCell>Labour cost</TableCell><TableCell align="right">{formatCurrency(group.labourCost)}</TableCell></TableRow>
-                                        <TableRow><TableCell>Other expenses</TableCell><TableCell align="right">{formatCurrency(group.otherExpenses)}</TableCell></TableRow>
+                                        <TableRow><TableCell>Total sales value</TableCell><TableCell align="right">{formatCurrency(group.salesValue)}</TableCell></TableRow>
+                                        <TableRow><TableCell>Gadi rent</TableCell><TableCell align="right">- {formatCurrency(group.vehicleRent)}</TableCell></TableRow>
+                                        <TableRow><TableCell>Labour cost</TableCell><TableCell align="right">- {formatCurrency(group.labourCost)}</TableCell></TableRow>
+                                        <TableRow><TableCell>Other expenses</TableCell><TableCell align="right">- {formatCurrency(group.otherExpenses)}</TableCell></TableRow>
+                                        <TableRow>
+                                            <TableCell><Typography fontWeight={800}>Total amount</Typography><Typography variant="caption" color="text.secondary">one gadi, one set of expenses</Typography></TableCell>
+                                            <TableCell align="right"><Typography fontWeight={800}>{formatCurrency(group.totalAmount)}</Typography></TableCell>
+                                        </TableRow>
+                                        <TableRow><TableCell>Commission ({formatPercent(group.commissionPercent)})</TableCell><TableCell align="right">- {formatCurrency(group.commission)}</TableCell></TableRow>
                                         <TableRow sx={{ bgcolor: 'action.selected' }}>
-                                            <TableCell><Typography fontWeight={900}>Total expenses</Typography><Typography variant="caption" color="text.secondary">already deducted from the amount above</Typography></TableCell>
-                                            <TableCell align="right"><Typography fontWeight={900}>{formatCurrency(group.totalExpenses)}</Typography></TableCell>
+                                            <TableCell><Typography fontWeight={900}>Net payable to vendor</Typography></TableCell>
+                                            <TableCell align="right"><Typography fontWeight={900} color="primary.main">{formatCurrency(netPayableOf(group))}</Typography></TableCell>
                                         </TableRow>
                                     </TableBody>
                                 </Table>

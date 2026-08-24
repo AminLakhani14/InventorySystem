@@ -25,6 +25,9 @@ import {
 import api from '../../api/axios';
 import useAppCurrency from '../../hooks/useAppCurrency';
 import { useSelector } from 'react-redux';
+import { pdfBanner, pdfBannerBox, pdfBannerObject, pdfBlob, pdfDrawBanner } from '../../utils/invoiceBanner';
+
+const BANNER_NAME = 'Im1';
 import type { RootState } from '../../store';
 import { getRegionalIdLabel } from '../../lib/regional';
 import AppDatePicker from '../../components/Common/AppDatePicker';
@@ -93,6 +96,7 @@ const escapePdfText = (value: string) => value
 const InstallmentsPage: React.FC = () => {
     const { formatCurrency, currencySymbol } = useAppCurrency();
     const { country } = useSelector((state: RootState) => state.settings);
+    const invoiceBanner = useSelector((state: RootState) => state.settings.app.invoiceBanner);
     const regionalIdLabel = getRegionalIdLabel(country);
     const [plans, setPlans] = useState<InstallmentPlan[]>([]);
     const [paymentHistory, setPaymentHistory] = useState<PaymentHistoryItem[]>([]);
@@ -199,14 +203,22 @@ const InstallmentsPage: React.FC = () => {
             `Remaining Balance: ${formatCurrency(payment.remainingAmount, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`,
             payment.notes ? `Notes: ${payment.notes}` : '',
         ].filter(Boolean);
-        const stream = lines.map((line, index) => `BT /F${index === 0 ? '2' : '1'} ${index === 0 ? 18 : 12} Tf 54 ${790 - index * 35} Td (${escapePdfText(line)}) Tj ET`).join('\n');
+        // A banner on the receipt simply starts the printed lines lower down the page.
+        const banner = pdfBanner(invoiceBanner);
+        const bannerBox = banner ? pdfBannerBox(banner, 380, 90) : null;
+        const firstLineY = bannerBox ? 806 - bannerBox.height - 30 : 790;
+        const stream = [
+            bannerBox ? pdfDrawBanner(BANNER_NAME, 54, 806 - bannerBox.height, bannerBox.width, bannerBox.height) : '',
+            ...lines.map((line, index) => `BT /F${index === 0 ? '2' : '1'} ${index === 0 ? 18 : 12} Tf 54 ${firstLineY - index * 35} Td (${escapePdfText(line)}) Tj ET`),
+        ].filter(Boolean).join('\n');
         const objects = [
             '<< /Type /Catalog /Pages 2 0 R >>',
             '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>',
+            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >>${banner ? ` /XObject << /${BANNER_NAME} 7 0 R >>` : ''} >> /Contents 6 0 R >>`,
             '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
             '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
             `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+            ...(banner ? [pdfBannerObject(banner)] : []),
         ];
         let pdf = '%PDF-1.4\n';
         const offsets = [0];
@@ -218,7 +230,7 @@ const InstallmentsPage: React.FC = () => {
         pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
         offsets.slice(1).forEach((offset) => { pdf += `${String(offset).padStart(10, '0')} 00000 n \n`; });
         pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
-        return new Blob([pdf], { type: 'application/pdf' });
+        return pdfBlob(pdf);
     };
 
     const sharePaymentPdf = async (payment: PaymentHistoryItem) => {

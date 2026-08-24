@@ -11,6 +11,8 @@ export interface AppSettings {
     shopName: string;
     shopPhone: string;
     shopAddress: string;
+    /** JPEG data URL shown at the top of every invoice, receipt and report. */
+    invoiceBanner: string;
     installmentsEnabled: boolean;
 }
 
@@ -19,6 +21,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     shopName: 'ItemHive POS',
     shopPhone: '',
     shopAddress: '',
+    invoiceBanner: '',
     installmentsEnabled: false,
 };
 

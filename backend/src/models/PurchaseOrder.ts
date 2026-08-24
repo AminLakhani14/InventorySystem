@@ -45,7 +45,7 @@ const PurchaseOrderSchema = new Schema<IPurchaseOrder>(
         vehicleRent: { type: Number, required: true, min: 0 },
         labourCost: { type: Number, required: true, min: 0, default: 0 },
         otherExpenses: { type: Number, required: true, min: 0, default: 0 },
-        commissionPercent: { type: Number, required: true, min: 0, max: 100, default: 0 },
+        commissionPercent: { type: Number, required: true, min: 0, max: 20, default: 0 },
         paymentStatus: { type: String, enum: ['paid', 'unpaid'], required: true, default: 'unpaid' },
         items: { type: [PurchaseOrderItemSchema], required: true, validate: [(items: IPurchaseOrderItem[]) => items.length > 0, 'At least one product is required'] },
         grandTotal: { type: Number, required: true, min: 0 },

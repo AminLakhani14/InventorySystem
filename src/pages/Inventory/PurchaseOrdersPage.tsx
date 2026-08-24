@@ -204,8 +204,8 @@ const PurchaseOrdersPage: React.FC = () => {
             setError('Select an inventory product and enter a valid quantity for every row.');
             return;
         }
-        if (toNumber(commissionPercent) < 0 || toNumber(commissionPercent) > 100) {
-            setError('Commission must be between 0 and 100 percent.');
+        if (toNumber(commissionPercent) < 0 || toNumber(commissionPercent) > 20) {
+            setError('Commission must be between 0 and 20 percent.');
             return;
         }
 
@@ -298,13 +298,13 @@ const PurchaseOrdersPage: React.FC = () => {
                                 fullWidth
                                 label="Commission %"
                                 type="number"
-                                helperText="Used as the vendor's rate on the commission sheet"
+                                helperText="Used as the vendor's rate on the commission sheet (max 20%)"
                                 value={commissionPercent}
                                 onChange={(event) => setCommissionPercent(event.target.value)}
-                                error={toNumber(commissionPercent) < 0 || toNumber(commissionPercent) > 100}
+                                error={toNumber(commissionPercent) < 0 || toNumber(commissionPercent) > 20}
                                 slotProps={{
                                     input: { endAdornment: <InputAdornment position="end">%</InputAdornment> },
-                                    htmlInput: { min: 0, max: 100, step: 'any' },
+                                    htmlInput: { min: 0, max: 20, step: 'any' },
                                 }}
                             />
                         </Grid>

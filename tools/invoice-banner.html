@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ur" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<title>Invoice Banner Maker</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --green: #0d6b34;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: #f1f5f9;
+    color: var(--ink);
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+  }
+  .page { max-width: 1280px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+  .card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px;
+    margin-bottom: 18px;
+    box-shadow: 0 10px 30px -24px rgba(15, 23, 42, .5);
+  }
+  .preview { overflow-x: auto; }
+  .preview svg { width: 100%; min-width: 720px; height: auto; display: block; border-radius: 8px; }
+  .fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+  input {
+    width: 100%;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font: inherit;
+    font-size: 15px;
+    background: #fff;
+    color: var(--ink);
+  }
+  input:focus { outline: 2px solid #0d6b34; outline-offset: 1px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  button {
+    padding: 10px 16px;
+    border: 0;
+    border-radius: 9px;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    background: var(--green);
+    color: #fff;
+  }
+  button.ghost { background: #fff; color: var(--green); border: 1px solid var(--green); }
+  button:hover { filter: brightness(1.08); }
+  .hint { font-size: 13px; color: var(--muted); line-height: 1.7; }
+  ol { margin: 6px 0 0; padding-inline-start: 20px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Invoice Banner</h1>
+  <p class="sub">Text badlein, phir JPEG download karke ItemHive ke Profile → Invoice Banner mein upload kar dein.</p>
+
+  <div class="card preview">
+    <!-- The banner itself. Everything the export writes out lives inside this one <svg>. -->
+    <svg id="banner" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" direction="ltr" role="img" aria-label="Shop banner">
+      <defs>
+        <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#0b5f2e"/>
+          <stop offset="0.55" stop-color="#0f7a3b"/>
+          <stop offset="1" stop-color="#0b6633"/>
+        </linearGradient>
+        <style>
+          text { direction: ltr; unicode-bidi: isolate; }
+          .urdu { font-family: 'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', 'Alvi Nastaleeq', 'Urdu Typesetting', 'Segoe UI', Tahoma, sans-serif; }
+          .latin { font-family: 'Segoe UI', Tahoma, Arial, sans-serif; }
+        </style>
+      </defs>
+
+      <rect x="0" y="0" width="1200" height="380" fill="#ffffff"/>
+      <rect x="10" y="10" width="1180" height="360" rx="20" fill="url(#green)"/>
+      <rect x="24" y="24" width="1152" height="332" rx="12" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="2"/>
+
+      <!-- Proprietors and phones -->
+      <text id="t_propLabel" class="urdu" x="1150" y="58" text-anchor="end" fill="#d8f5e4" font-size="22">پروپرائٹرز:</text>
+
+      <text id="t_name1" class="urdu" x="1150" y="96" text-anchor="end" fill="#ffffff" font-size="21">محمد اویس:</text>
+      <text id="t_phone1" class="latin" x="1150" y="126" text-anchor="end" fill="#ffffff" font-size="22" font-weight="700">0300-3431758</text>
+
+      <text id="t_name2" class="urdu" x="940" y="96" text-anchor="end" fill="#ffffff" font-size="21">محمد جنید:</text>
+      <text id="t_phone2" class="latin" x="940" y="126" text-anchor="end" fill="#ffffff" font-size="22" font-weight="700">0311-8124424</text>
+
+      <text id="t_name3" class="urdu" x="730" y="96" text-anchor="end" fill="#ffffff" font-size="21">حاجی خلیق:</text>
+      <text id="t_phone3" class="latin" x="730" y="126" text-anchor="end" fill="#ffffff" font-size="22" font-weight="700">0300-3275377</text>
+
+      <text id="t_owners" class="urdu" x="730" y="156" text-anchor="end" fill="#cdefdc" font-size="18">محمد اویس شیخ محمد جنید شیخ</text>
+
+      <!-- Brand mark -->
+      <rect x="44" y="40" width="132" height="66" rx="10" fill="#ffffff"/>
+      <text id="t_mark" class="latin" x="110" y="88" text-anchor="middle" fill="#0b5f2e" font-size="36" font-weight="800" letter-spacing="1">SKA</text>
+      <text id="t_markLabel" class="urdu" x="110" y="132" text-anchor="middle" fill="#ffffff" font-size="19">مارکہ</text>
+
+      <!-- Produce marks -->
+      <g>
+        <circle cx="106" cy="212" r="44" fill="#ffffff"/>
+        <ellipse cx="93" cy="201" rx="20" ry="14" fill="#bfe3c9" stroke="#0b5f2e" stroke-width="2"/>
+        <ellipse cx="121" cy="209" rx="20" ry="14" fill="#bfe3c9" stroke="#0b5f2e" stroke-width="2"/>
+        <ellipse cx="104" cy="230" rx="23" ry="15" fill="#bfe3c9" stroke="#0b5f2e" stroke-width="2"/>
+      </g>
+      <g>
+        <circle cx="106" cy="308" r="44" fill="#ffffff"/>
+        <ellipse cx="91" cy="306" rx="18" ry="19" fill="#cfe8d5" stroke="#0b5f2e" stroke-width="2"/>
+        <ellipse cx="123" cy="312" rx="18" ry="19" fill="#cfe8d5" stroke="#0b5f2e" stroke-width="2"/>
+        <path d="M91 287 l0 -10 M123 293 l0 -10" stroke="#0b5f2e" stroke-width="3" stroke-linecap="round"/>
+      </g>
+
+      <!-- Trade line -->
+      <text id="t_trade" class="urdu" x="1150" y="192" text-anchor="end" fill="#d8f5e4" font-size="22">تاکہ پتہ: آلو پیاز</text>
+
+      <!-- The name -->
+      <text id="t_title_shadow" class="urdu" x="678" y="264" text-anchor="middle" fill="rgba(2,32,15,.45)" font-size="44" font-weight="700">حاجی شیخ شفیق احمد حاجی شیخ خلیق احمد</text>
+      <text id="t_title" class="urdu" x="675" y="261" text-anchor="middle" fill="#ffffff" font-size="44" font-weight="700">حاجی شیخ شفیق احمد حاجی شیخ خلیق احمد</text>
+
+      <!-- Trade and address -->
+      <text id="t_business" class="urdu" x="1150" y="332" text-anchor="end" fill="#ffffff" font-size="23">آلو پیاز اینڈ ویجیٹیبل کمیشن ایجنٹ</text>
+      <rect x="196" y="308" width="112" height="36" rx="8" fill="#ffffff"/>
+      <text id="t_shopNo" class="latin" x="252" y="334" text-anchor="middle" fill="#0b5f2e" font-size="22" font-weight="800">9.10.11</text>
+      <text id="t_address" class="urdu" x="760" y="332" text-anchor="end" fill="#ffffff" font-size="23">سبزی منڈی لاڑکانہ روڈ دادو سندھ</text>
+    </svg>
+  </div>
+
+  <div class="card">
+    <div class="fields">
+      <div><label for="f_title">دکان کا نام</label><input id="f_title" data-target="t_title" data-shadow="t_title_shadow" /></div>
+      <div><label for="f_business">کاروبار</label><input id="f_business" data-target="t_business" /></div>
+      <div><label for="f_address">پتہ</label><input id="f_address" data-target="t_address" /></div>
+      <div><label for="f_shopNo">دکان نمبر</label><input id="f_shopNo" data-target="t_shopNo" /></div>
+      <div><label for="f_trade">اوپر والی لائن</label><input id="f_trade" data-target="t_trade" /></div>
+      <div><label for="f_mark">مارکہ (انگریزی)</label><input id="f_mark" data-target="t_mark" /></div>
+      <div><label for="f_markLabel">مارکہ لفظ</label><input id="f_markLabel" data-target="t_markLabel" /></div>
+      <div><label for="f_propLabel">پروپرائٹرز لیبل</label><input id="f_propLabel" data-target="t_propLabel" /></div>
+      <div><label for="f_name1">نام ۱</label><input id="f_name1" data-target="t_name1" /></div>
+      <div><label for="f_phone1">فون ۱</label><input id="f_phone1" data-target="t_phone1" /></div>
+      <div><label for="f_name2">نام ۲</label><input id="f_name2" data-target="t_name2" /></div>
+      <div><label for="f_phone2">فون ۲</label><input id="f_phone2" data-target="t_phone2" /></div>
+      <div><label for="f_name3">نام ۳</label><input id="f_name3" data-target="t_name3" /></div>
+      <div><label for="f_phone3">فون ۳</label><input id="f_phone3" data-target="t_phone3" /></div>
+      <div><label for="f_owners">مالکان</label><input id="f_owners" data-target="t_owners" /></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button id="downloadJpeg">JPEG download karein (invoice ke liye)</button>
+      <button id="downloadPng" class="ghost">PNG download karein</button>
+      <button id="reset" class="ghost">Reset</button>
+      <span class="hint" id="status"></span>
+    </div>
+    <p class="hint" style="margin-top:14px">
+      Export 2400 × 760 px hota hai. ItemHive khud ise 1400 px tak resize karke JPEG bana leta hai.
+    </p>
+    <div class="hint">
+      <strong>Lagane ka tareeqa:</strong>
+      <ol>
+        <li>Upar text theek karein (photo se jo alfaz maine ghalat parhe hon, badal dein).</li>
+        <li>JPEG download karein.</li>
+        <li>ItemHive → Profile → Invoice Banner → Upload Banner → Save Banner.</li>
+      </ol>
+      Nastaliq font tab hi chalega jab system par <em>Jameel Noori Nastaleeq</em> ya <em>Noto Nastaliq Urdu</em> installed ho;
+      warna Urdu Naskh mein render hoga — parhne mein saaf, bas style alag.
+    </div>
+  </div>
+</div>
+
+<script>
+  const svg = document.getElementById('banner');
+  const status = document.getElementById('status');
+  const inputs = Array.from(document.querySelectorAll('input[data-target]'));
+
+  // The SVG ships with the text already in it, so the form takes its starting values from
+  // there rather than repeating them — one place to fix a misread word.
+  const defaults = {};
+  inputs.forEach((input) => {
+    const node = document.getElementById(input.dataset.target);
+    defaults[input.id] = node.textContent;
+    input.value = node.textContent;
+    input.addEventListener('input', () => {
+      node.textContent = input.value;
+      if (input.dataset.shadow) document.getElementById(input.dataset.shadow).textContent = input.value;
+    });
+  });
+
+  document.getElementById('reset').addEventListener('click', () => {
+    inputs.forEach((input) => {
+      input.value = defaults[input.id];
+      input.dispatchEvent(new Event('input'));
+    });
+  });
+
+  const save = (blob, name) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  // The preview is the source of truth: it is serialised, drawn into a canvas at twice its
+  // own size and handed back as a file. No fonts are fetched, so the export matches what is
+  // on screen.
+  const exportImage = (type, extension, quality) => {
+    const clone = svg.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const source = new XMLSerializer().serializeToString(clone);
+    const image = new Image();
+    image.onload = () => {
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = 1200 * scale;
+      canvas.height = 380 * scale;
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => {
+        if (!blob) { status.textContent = 'Export nahi ho saka.'; return; }
+        save(blob, `invoice-banner.${extension}`);
+        status.textContent = `Saved invoice-banner.${extension} (${canvas.width} × ${canvas.height})`;
+      }, type, quality);
+    };
+    image.onerror = () => { status.textContent = 'Export nahi ho saka.'; };
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(source);
+  };
+
+  document.getElementById('downloadJpeg').addEventListener('click', () => exportImage('image/jpeg', 'jpg', 0.92));
+  document.getElementById('downloadPng').addEventListener('click', () => exportImage('image/png', 'png'));
+</script>
+</body>
+</html>

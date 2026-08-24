@@ -189,7 +189,7 @@ export const purchaseOrderSchema = Joi.object({
     vehicleRent: Joi.number().min(0).required(),
     labourCost: Joi.number().min(0).required(),
     otherExpenses: Joi.number().min(0).optional(),
-    commissionPercent: Joi.number().min(0).max(100).optional(),
+    commissionPercent: Joi.number().min(0).max(20).optional(),
     paymentStatus: Joi.string().valid('paid', 'unpaid').required(),
     items: Joi.array().min(1).items(
         Joi.object({

@@ -105,6 +105,7 @@ const TransactionHistory: React.FC = () => {
     const theme = useTheme();
     const dispatch = useDispatch<AppDispatch>();
     const { transactions, loading, error } = useSelector((state: RootState) => state.transactions || { transactions: [], loading: false, error: null });
+    const invoiceBanner = useSelector((state: RootState) => state.settings.app.invoiceBanner);
     const { country } = useSelector((state: RootState) => state.settings);
     const { formatCurrency } = useAppCurrency();
     const regionalIdLabel = getRegionalIdLabel(country);
@@ -592,6 +593,10 @@ const TransactionHistory: React.FC = () => {
                     {selectedTx && (
                         <Box sx={{ p: 2 }}>
                             <Box sx={{ textAlign: 'center', mb: 4 }}>
+                                {invoiceBanner && (
+                                    <Box component="img" src={invoiceBanner} alt=""
+                                        sx={{ display: 'block', mx: 'auto', mb: 2, maxWidth: '100%', maxHeight: 110 }} />
+                                )}
                                 <Typography variant="h4" fontWeight={900} color="primary.main">ItemHive</Typography>
                                 <Typography variant="body2" color="text.secondary">Inventory Management Solutions</Typography>
                             </Box>

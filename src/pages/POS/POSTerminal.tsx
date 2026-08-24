@@ -50,6 +50,7 @@ import api from '../../api/axios';
 import AppDatePicker from '../../components/Common/AppDatePicker';
 import { getRegionalIdLabel } from '../../lib/regional';
 import { DEFAULT_APP_SETTINGS } from '../../features/settings/settingsSlice';
+import { pdfBanner, pdfBannerBox, pdfBannerObject, pdfBlob, pdfDrawBanner } from '../../utils/invoiceBanner';
 
 const categories = ['All', ...PRODUCT_CATEGORIES];
 type CheckoutMethod = 'cash' | 'card' | 'credit' | 'installment';
@@ -69,40 +70,50 @@ const padReceiptLine = (label: string, value: string, width = 40) => {
     return `${cleanLabel}${' '.repeat(spaces)}${cleanValue}`;
 };
 
-const buildSimplePdf = (lines: string[]) => {
+const BANNER_NAME = 'Im1';
+
+// The slip is one flowing column of text, so a banner simply starts the column lower down.
+const buildSimplePdf = (lines: string[], bannerDataUrl?: string) => {
+    const banner = pdfBanner(bannerDataUrl);
+    const bannerBox = banner ? pdfBannerBox(banner, 380, 90) : null;
+    const textTop = bannerBox ? 806 - bannerBox.height - 24 : 800;
+
     const textStream = [
+        bannerBox ? pdfDrawBanner(BANNER_NAME, 40, 806 - bannerBox.height, bannerBox.width, bannerBox.height) : '',
         'BT',
         '/F1 11 Tf',
         '14 TL',
-        '40 800 Td',
+        `40 ${textTop} Td`,
         ...lines.map((line, index) => `${index === 0 ? '' : 'T* '}(` + escapePdfText(line) + ') Tj'),
         'ET'
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     const objects: string[] = [];
     objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
     objects[2] = '<< /Type /Pages /Kids [3 0 R] /Count 1 >>';
-    objects[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>';
+    objects[3] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >>${banner ? ` /XObject << /${BANNER_NAME} 6 0 R >>` : ''} >> /Contents 5 0 R >>`;
     objects[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
     objects[5] = `<< /Length ${textStream.length} >>\nstream\n${textStream}\nendstream`;
+    if (banner) objects[6] = pdfBannerObject(banner);
 
+    const lastObject = banner ? 6 : 5;
     let pdf = '%PDF-1.4\n';
     const offsets: number[] = [0];
-    for (let i = 1; i <= 5; i += 1) {
+    for (let i = 1; i <= lastObject; i += 1) {
         offsets[i] = pdf.length;
         pdf += `${i} 0 obj\n${objects[i]}\nendobj\n`;
     }
 
     const xrefStart = pdf.length;
     pdf += 'xref\n';
-    pdf += `0 ${objects.length}\n`;
+    pdf += `0 ${lastObject + 1}\n`;
     pdf += '0000000000 65535 f \n';
-    for (let i = 1; i <= 5; i += 1) {
+    for (let i = 1; i <= lastObject; i += 1) {
         pdf += `${offsets[i].toString().padStart(10, '0')} 00000 n \n`;
     }
-    pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+    pdf += `trailer\n<< /Size ${lastObject + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
 
-    return new Blob([pdf], { type: 'application/pdf' });
+    return pdfBlob(pdf);
 };
 
 const POSTerminal: React.FC = () => {
@@ -225,8 +236,8 @@ const POSTerminal: React.FC = () => {
             'Please keep this slip for your record.'
         ].filter(Boolean);
 
-        const pdfBlob = buildSimplePdf(lines);
-        const url = URL.createObjectURL(pdfBlob);
+        const receiptPdf = buildSimplePdf(lines, appSettings.invoiceBanner);
+        const url = URL.createObjectURL(receiptPdf);
         const anchor = document.createElement('a');
         anchor.href = url;
         anchor.download = `receipt-${id}.pdf`;
@@ -1186,6 +1197,14 @@ const POSTerminal: React.FC = () => {
                                 background: `linear-gradient(135deg, ${theme.palette.primary.dark} 0%, ${theme.palette.primary.main} 55%, ${theme.palette.secondary.main} 100%)`,
                             }}
                         >
+                            {appSettings.invoiceBanner && (
+                                <Box
+                                    component="img"
+                                    src={appSettings.invoiceBanner}
+                                    alt=""
+                                    sx={{ maxHeight: 64, maxWidth: '100%', display: 'block', borderRadius: 1, mb: 1.5 }}
+                                />
+                            )}
                             <Typography variant="overline" sx={{ opacity: 0.82, letterSpacing: 1.8 }}>
                                 Payment Slip
                             </Typography>
