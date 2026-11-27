@@ -13,6 +13,7 @@ import {
     Divider,
     IconButton,
     Paper,
+    Snackbar,
     Stack,
     Table,
     TableBody,
@@ -25,6 +26,7 @@ import {
 } from '@mui/material';
 import {
     Eye,
+    Pencil,
     ReceiptText,
     Search,
     Store,
@@ -34,6 +36,7 @@ import {
 } from 'lucide-react';
 import api from '../../api/axios';
 import { useAppCurrency } from '../../hooks/useAppCurrency';
+import EditVendorDialog from './EditVendorDialog';
 
 interface PurchaseOrderItem {
     productId: string;
@@ -49,7 +52,10 @@ interface PurchaseOrder {
     vendorPhone?: string;
     vehicleNumber: string;
     vehicleRent: number;
+    labourRate?: number;
     labourCost: number;
+    otherExpenses?: number;
+    commissionPercent?: number;
     paymentStatus: 'paid' | 'unpaid';
     items: PurchaseOrderItem[];
     grandTotal: number;
@@ -87,8 +93,10 @@ const buildVendorSummaries = (orders: PurchaseOrder[]): VendorSummary[] => {
     const vendors = new Map<string, VendorSummary>();
 
     orders.forEach((order) => {
-        const key = normalizeName(order.vendorName);
-        if (!key) return;
+        // Vendors with the same name are different people when their phone differs, so group by vendor id.
+        const nameKey = normalizeName(order.vendorName);
+        if (!nameKey) return;
+        const key = order.vendorId ? `id:${order.vendorId}` : `name:${nameKey}`;
 
         let vendor = vendors.get(key);
         if (!vendor) {
@@ -153,6 +161,8 @@ const VendorsPage: React.FC = () => {
     const [selectedVendor, setSelectedVendor] = React.useState<VendorSummary | null>(null);
     const [vendorHistory, setVendorHistory] = React.useState<VendorHistory | null>(null);
     const [historyLoading, setHistoryLoading] = React.useState(false);
+    const [editingKey, setEditingKey] = React.useState<string | null>(null);
+    const [snack, setSnack] = React.useState('');
 
     React.useEffect(() => {
         if (!selectedVendor?.id) { setVendorHistory(null); return; }
@@ -184,6 +194,13 @@ const VendorsPage: React.FC = () => {
     }, [loadVendors]);
 
     const vendors = React.useMemo(() => buildVendorSummaries(orders), [orders]);
+    // Looked up by key so the edit dialog shows fresh data after each save reloads the orders.
+    const editingVendor = React.useMemo(() => vendors.find((vendor) => vendor.key === editingKey) || null, [editingKey, vendors]);
+
+    const handleVendorSaved = async (message: string) => {
+        await loadVendors();
+        setSnack(message);
+    };
     const filteredVendors = React.useMemo(() => {
         const query = normalizeName(searchQuery);
         if (!query) return vendors;
@@ -202,6 +219,10 @@ const VendorsPage: React.FC = () => {
 
     return (
         <Box>
+            <Snackbar open={Boolean(snack)} autoHideDuration={3000} onClose={() => setSnack('')} anchorOrigin={{ vertical: 'top', horizontal: 'right' }}>
+                <Alert onClose={() => setSnack('')} severity="success" sx={{ width: '100%' }}>{snack}</Alert>
+            </Snackbar>
+            <EditVendorDialog vendor={editingVendor} onClose={() => setEditingKey(null)} onSaved={handleVendorSaved} />
             <Box sx={{ mb: 3 }}>
                 <Typography variant="h4" fontWeight={800}>Vendors</Typography>
                 <Typography variant="body2" color="text.secondary">
@@ -298,7 +319,10 @@ const VendorsPage: React.FC = () => {
                                     <TableCell><Typography fontWeight={900}>{formatCurrency(vendor.grandTotal)}</Typography></TableCell>
                                     <TableCell>{new Date(vendor.lastPurchaseAt).toLocaleDateString()}</TableCell>
                                     <TableCell align="right">
-                                        <Button variant="outlined" size="small" startIcon={<Eye size={16} />} onClick={() => setSelectedVendor(vendor)}>Details</Button>
+                                        <Stack direction="row" spacing={1} justifyContent="flex-end">
+                                            <Button variant="outlined" size="small" startIcon={<Pencil size={16} />} onClick={() => setEditingKey(vendor.key)}>Edit</Button>
+                                            <Button variant="outlined" size="small" startIcon={<Eye size={16} />} onClick={() => setSelectedVendor(vendor)}>Details</Button>
+                                        </Stack>
                                     </TableCell>
                                 </TableRow>
                             ))}

@@ -4169,7 +4169,6 @@ const OrderDesk: React.FC = () => {
               <Grid size={{ xs: 12, md: 6 }}>
                 <TextField
                   fullWidth
-                  required
                   type="number"
                   label="Initial Stock"
                   value={productForm.stock}
@@ -4182,7 +4181,6 @@ const OrderDesk: React.FC = () => {
               <Grid size={{ xs: 12, md: 6 }}>
                 <TextField
                   fullWidth
-                  required
                   type="number"
                   label="Minimum Stock"
                   value={productForm.minStock}

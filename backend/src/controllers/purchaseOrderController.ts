@@ -5,7 +5,7 @@ import Product from '../models/Product';
 import VendorStock from '../models/VendorStock';
 import type { AuthRequest } from '../middleware/auth';
 import { buildTenantFilter, getTenantObjectId } from '../utils/tenancy';
-import { getOrCreateVendor } from './vendorController';
+import { resolveVendor } from './vendorController';
 
 const buildOrderNumber = () => `PO-${Date.now()}-${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
 
@@ -34,7 +34,13 @@ const buildReceivedItems = async (
     }) as ReceivedItem[];
 };
 
-const applyStockChanges = async (items: ReceivedItem[], multiplier: number, tenantFilter: Record<string, unknown>, session: mongoose.ClientSession) => {
+// Labour is paid per bori/piece, so the order's labour cost scales with the total quantity received.
+const calculateLabourCost = (labourRate: number, items: ReceivedItem[]) => {
+    const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
+    return Math.round(labourRate * totalQuantity * 100) / 100;
+};
+
+const applyStockChanges =async (items: ReceivedItem[], multiplier: number, tenantFilter: Record<string, unknown>, session: mongoose.ClientSession) => {
     for (const item of items) {
         await Product.updateOne({ id: item.productId, ...tenantFilter }, { $inc: { stock: item.quantity * multiplier }, $set: { lastUpdated: new Date() } }, { session });
     }
@@ -74,21 +80,22 @@ export const createPurchaseOrder = async (req: AuthRequest, res: Response) => {
     try {
         session.startTransaction();
         const tenantFilter = buildTenantFilter(req.user!);
-        const vendorPhone = String(req.body.vendorPhone || '').trim();
-        const vendor = await getOrCreateVendor(req.body.vendorName, req, session, vendorPhone);
+        const vendor = await resolveVendor({ vendorId: req.body.vendorId, name: req.body.vendorName, phoneNumber: req.body.vendorPhone }, req, session);
         const receivedItems = await buildReceivedItems(req.body.items, tenantFilter, session);
         const vehicleRent = Number(req.body.vehicleRent);
-        const labourCost = Number(req.body.labourCost);
+        const labourRate = Number(req.body.labourRate) || 0;
+        const labourCost = calculateLabourCost(labourRate, receivedItems);
         const otherExpenses = Number(req.body.otherExpenses) || 0;
         const commissionPercent = Number(req.body.commissionPercent) || 0;
 
         const order = new PurchaseOrder({
             orderNumber: buildOrderNumber(),
             vendorId: vendor._id,
-            vendorName: req.body.vendorName,
-            vendorPhone: vendorPhone || vendor.phoneNumber || '',
+            vendorName: vendor.name,
+            vendorPhone: vendor.phoneNumber || '',
             vehicleNumber: req.body.vehicleNumber || '',
             vehicleRent,
+            labourRate,
             labourCost,
             otherExpenses,
             commissionPercent,
@@ -122,8 +129,7 @@ export const updatePurchaseOrder = async (req: AuthRequest, res: Response) => {
         const order = await PurchaseOrder.findOne({ _id: req.params.id, ...tenantFilter }).session(session);
         if (!order) throw new Error('Purchase order not found');
 
-        const vendorPhone = String(req.body.vendorPhone || '').trim();
-        const vendor = await getOrCreateVendor(req.body.vendorName, req, session, vendorPhone);
+        const vendor = await resolveVendor({ vendorId: req.body.vendorId, name: req.body.vendorName, phoneNumber: req.body.vendorPhone }, req, session);
 
         const receivedItems = await buildReceivedItems(req.body.items, tenantFilter, session);
         await applyStockChanges(order.items, -1, tenantFilter, session);
@@ -132,11 +138,12 @@ export const updatePurchaseOrder = async (req: AuthRequest, res: Response) => {
         await applyVendorStockChanges(vendor._id, receivedItems, 1, tenantFilter, getTenantObjectId(req.user!), session);
 
         order.vendorId = vendor._id;
-        order.vendorName = req.body.vendorName;
-        order.vendorPhone = vendorPhone || vendor.phoneNumber || '';
+        order.vendorName = vendor.name;
+        order.vendorPhone = vendor.phoneNumber || '';
         order.vehicleNumber = req.body.vehicleNumber || '';
         order.vehicleRent = Number(req.body.vehicleRent);
-        order.labourCost = Number(req.body.labourCost);
+        order.labourRate = Number(req.body.labourRate) || 0;
+        order.labourCost = calculateLabourCost(order.labourRate, receivedItems);
         order.otherExpenses = Number(req.body.otherExpenses) || 0;
         order.commissionPercent = Number(req.body.commissionPercent) || 0;
         order.paymentStatus = req.body.paymentStatus;
@@ -150,6 +157,24 @@ export const updatePurchaseOrder = async (req: AuthRequest, res: Response) => {
         return res.status(error.message === 'Purchase order not found' ? 404 : 400).json({ message: error.message || 'Failed to update purchase order' });
     } finally {
         session.endSession();
+    }
+};
+
+// Paying a vendor changes nothing about what was delivered, so this only flips the status and
+// never re-applies stock — which also means it still works after the vendor's stock has sold.
+export const updatePurchaseOrderPaymentStatus = async (req: AuthRequest, res: Response) => {
+    try {
+        const paymentStatus = req.body?.paymentStatus;
+        if (paymentStatus !== 'paid' && paymentStatus !== 'unpaid') throw new Error('Payment status must be paid or unpaid');
+        const order = await PurchaseOrder.findOneAndUpdate(
+            { _id: req.params.id, ...buildTenantFilter(req.user!) },
+            { $set: { paymentStatus } },
+            { new: true },
+        );
+        if (!order) return res.status(404).json({ message: 'Purchase order not found' });
+        return res.json(order);
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message || 'Unable to update payment status' });
     }
 };
 

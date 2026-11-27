@@ -58,8 +58,24 @@ interface VendorExpenses {
     labourCost: number;
     otherExpenses: number;
     totalExpenses: number;
-    // Rate carried over from the day's purchase orders — charged on this vendor's amount.
+    // Rate carried over from the day's purchase orders — charged on this vendor's sales value.
     commissionPercent: number;
+    // Gadi number(s) from the day's purchase orders, comma-separated when there were several.
+    vehicleNumber: string;
+    // Whether the vendor has been paid for the day: every one of the day's purchase orders
+    // paid, none of them, or some ("partial" — e.g. a second gadi arrived after paying).
+    paymentStatus: 'paid' | 'unpaid' | 'partial';
+    orderCount: number;
+    paidOrderCount: number;
+    // Each of the day's purchase orders (one per gadi) so the sheet can edit their costs one by one.
+    orders: Array<{
+        orderId: string;
+        orderNumber: string;
+        vehicleNumber: string;
+        vehicleRent: number;
+        labourCost: number;
+        otherExpenses: number;
+    }>;
 }
 
 const roundMoney = (value: number) => Math.round(value * 100) / 100;
@@ -142,7 +158,31 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
                 otherExpenses: 0,
                 totalExpenses: 0,
                 commissionPercent: 0,
+                vehicleNumber: '',
+                paymentStatus: 'unpaid',
+                orderCount: 0,
+                paidOrderCount: 0,
+                orders: [],
             };
+            expenses.orders.push({
+                orderId: order._id.toString(),
+                orderNumber: order.orderNumber,
+                vehicleNumber: order.vehicleNumber || '',
+                vehicleRent: Number(order.vehicleRent) || 0,
+                labourCost: Number(order.labourCost) || 0,
+                otherExpenses: Number(order.otherExpenses) || 0,
+            });
+            expenses.orderCount += 1;
+            if (order.paymentStatus === 'paid') expenses.paidOrderCount += 1;
+            expenses.paymentStatus = expenses.paidOrderCount === 0
+                ? 'unpaid'
+                : expenses.paidOrderCount === expenses.orderCount ? 'paid' : 'partial';
+            // "Quick Grid" is the placeholder written by stock received from the sales grid, not a real gadi.
+            const vehicleNumber = String(order.vehicleNumber || '').trim();
+            if (vehicleNumber && vehicleNumber !== 'Quick Grid') {
+                const known = expenses.vehicleNumber ? expenses.vehicleNumber.split(', ') : [];
+                if (!known.includes(vehicleNumber)) expenses.vehicleNumber = [...known, vehicleNumber].join(', ');
+            }
             expenses.vehicleRent += Number(order.vehicleRent) || 0;
             expenses.labourCost += Number(order.labourCost) || 0;
             expenses.otherExpenses += Number(order.otherExpenses) || 0;
@@ -278,10 +318,12 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
 
         const money = Array.from(vendorsOnSheet).reduce((acc, vendorId) => {
             const booked = expensesByVendor.get(vendorId);
-            const totalAmount = roundMoney((salesByVendor.get(vendorId) ?? 0) - (booked?.totalExpenses ?? 0));
+            const salesValue = salesByVendor.get(vendorId) ?? 0;
+            const totalAmount = roundMoney(salesValue - (booked?.totalExpenses ?? 0));
             return {
                 totalAmount: acc.totalAmount + totalAmount,
-                commission: acc.commission + roundMoney((totalAmount * (booked?.commissionPercent ?? 0)) / 100),
+                // Commission is charged on the full sales value; the gadi's costs come off separately.
+                commission: acc.commission + roundMoney((salesValue * (booked?.commissionPercent ?? 0)) / 100),
             };
         }, { totalAmount: 0, commission: 0 });
 
@@ -294,6 +336,93 @@ export const getVendorCommissionSheet = async (req: AuthRequest, res: Response) 
         });
     } catch (error: any) {
         return res.status(400).json({ message: error.message || 'Unable to load vendor commission sheet' });
+    }
+};
+
+// Marks every one of a vendor's purchase orders for the sheet day paid (or back to unpaid).
+// Only the status changes; stock is never touched, so it works after the vegetables have sold.
+export const setVendorDayPaymentStatus = async (req: AuthRequest, res: Response) => {
+    try {
+        const tenant = buildTenantFilter(req.user!);
+        const { sheetDate, start, end } = resolveSheetDay(req.body?.date);
+        const vendorId = String(req.body?.vendorId || '');
+        const paymentStatus = req.body?.paymentStatus;
+        if (!mongoose.Types.ObjectId.isValid(vendorId)) throw new Error('Select a vendor');
+        if (paymentStatus !== 'paid' && paymentStatus !== 'unpaid') throw new Error('Payment status must be paid or unpaid');
+
+        const vendor = await Vendor.findOne({ _id: vendorId, ...tenant }).lean();
+        if (!vendor) throw new Error('Vendor not found');
+
+        const result = await PurchaseOrder.updateMany(
+            { ...tenant, vendorId: vendor._id, createdAt: { $gte: start, $lte: end } },
+            { $set: { paymentStatus } },
+        );
+        if (!result.matchedCount) throw new Error(`${vendor.name} has no purchase orders on ${sheetDate}`);
+        return res.json({ vendorId, date: sheetDate, paymentStatus, updated: result.matchedCount });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message || 'Unable to update payment status' });
+    }
+};
+
+// Edits a vendor's day straight from the sheet: each gadi's rent, labour and other costs, and
+// the commission rate for the day. These live on the purchase orders, so that is where they are
+// written; only those fields change, so stock and payment status are left exactly as they were.
+export const updateVendorDayExpenses = async (req: AuthRequest, res: Response) => {
+    const session = await mongoose.startSession();
+    try {
+        const tenant = buildTenantFilter(req.user!);
+        const { start, end } = resolveSheetDay(req.body?.date);
+        const vendorId = String(req.body?.vendorId || '');
+        const commissionPercent = Number(req.body?.commissionPercent);
+        const edits: Array<{ orderId?: unknown; vehicleNumber?: unknown; vehicleRent?: unknown; labourCost?: unknown; otherExpenses?: unknown }> =
+            Array.isArray(req.body?.orders) ? req.body.orders : [];
+
+        if (!mongoose.Types.ObjectId.isValid(vendorId)) throw new Error('Select a vendor');
+        if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 20) throw new Error('Commission must be between 0 and 20 percent');
+        const cleaned = edits.map((entry) => {
+            const values = {
+                orderId: String(entry.orderId || ''),
+                vehicleNumber: entry.vehicleNumber === undefined ? undefined : String(entry.vehicleNumber).trim().slice(0, 60),
+                vehicleRent: Number(entry.vehicleRent),
+                labourCost: Number(entry.labourCost),
+                otherExpenses: Number(entry.otherExpenses),
+            };
+            if ([values.vehicleRent, values.labourCost, values.otherExpenses].some((value) => !Number.isFinite(value) || value < 0)) {
+                throw new Error('Gadi rent, labour and other expenses must be zero or more');
+            }
+            return values;
+        });
+
+        let updated = 0;
+        await session.withTransaction(async () => {
+            updated = 0;
+            const dayOrders = await PurchaseOrder.find({ ...tenant, vendorId, createdAt: { $gte: start, $lte: end } }).session(session);
+            if (!dayOrders.length) throw new Error('This vendor has no purchase orders on this day');
+            const byId = new Map(dayOrders.map((order) => [order._id.toString(), order]));
+            if (cleaned.some((entry) => !byId.has(entry.orderId))) throw new Error('A purchase order does not belong to this vendor and day');
+
+            const editsById = new Map(cleaned.map((entry) => [entry.orderId, entry]));
+            // Sequential saves only: parallel commands on one session break the transaction.
+            for (const order of dayOrders) {
+                const change = editsById.get(order._id.toString());
+                if (change) {
+                    order.vehicleRent = change.vehicleRent;
+                    order.labourCost = change.labourCost;
+                    order.otherExpenses = change.otherExpenses;
+                    if (change.vehicleNumber !== undefined) order.vehicleNumber = change.vehicleNumber;
+                    order.grandTotal = order.vehicleRent + order.labourCost + order.otherExpenses;
+                }
+                // The sheet charges one rate for the vendor's day, so every order carries it.
+                order.commissionPercent = commissionPercent;
+                await order.save({ session });
+                updated += 1;
+            }
+        });
+        return res.json({ vendorId, updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error.message || 'Unable to update this vendor' });
+    } finally {
+        await session.endSession();
     }
 };
 

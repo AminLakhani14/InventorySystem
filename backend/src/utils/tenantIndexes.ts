@@ -8,6 +8,7 @@ import StickyNote from '../models/StickyNote';
 import User from '../models/User';
 import AppSetting from '../models/AppSetting';
 import Business from '../models/Business';
+import Vendor from '../models/Vendor';
 import { ensureLegacyBusiness } from './tenancy';
 
 const dropLegacyIndex = async (model: Model<unknown>, indexName: string) => {
@@ -55,6 +56,8 @@ export const ensureTenantIndexes = async () => {
     await dropLegacyIndex(Product, 'sku_1');
     await dropLegacyIndex(Transaction, 'id_1');
     await dropLegacyIndex(InstallmentPlan, 'planCode_1');
+    // Vendors used to be unique by name; the phone number is now the identifier.
+    await dropLegacyIndex(Vendor,'businessId_1_normalizedName_1');
 
     await Product.collection.createIndex({ businessId: 1, id: 1 }, { unique: true });
     await Product.collection.createIndex({ businessId: 1, sku: 1 }, { unique: true });

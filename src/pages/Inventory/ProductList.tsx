@@ -316,8 +316,9 @@ const ProductList: React.FC = () => {
                 purchasePrice: Number(addFormData.purchasePrice || 0),
                 salePrice: Number(addFormData.salePrice || 0),
                 price: Number(addFormData.salePrice || 0),
-                stock: parseInt(addFormData.stock),
-                minStock: parseInt(addFormData.minStock),
+                // Both are optional; a blank field is saved as 0.
+                stock: Math.max(0, parseInt(addFormData.stock || '0', 10) || 0),
+                minStock: Math.max(0, parseInt(addFormData.minStock || '0', 10) || 0),
                 productUnitCode: getProductUnit(addFormData.productUnitCode).code,
                 productUnit: getProductUnit(addFormData.productUnitCode).english,
                 productUnitUrdu: getProductUnit(addFormData.productUnitCode).urdu,
@@ -1200,7 +1201,6 @@ const ProductList: React.FC = () => {
                                         label="Initial Stock"
                                         name="stock"
                                         type="number"
-                                        required
                                         value={addFormData.stock}
                                         onChange={handleAddChange}
                                         InputProps={{
@@ -1213,7 +1213,6 @@ const ProductList: React.FC = () => {
                                         label="Minimum Alert Level"
                                         name="minStock"
                                         type="number"
-                                        required
                                         value={addFormData.minStock}
                                         onChange={handleAddChange}
                                         InputProps={{

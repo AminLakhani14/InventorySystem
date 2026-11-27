@@ -10,17 +10,55 @@ import { buildTenantFilter, getTenantObjectId } from '../utils/tenancy';
 
 export const normalizeVendorName = (name: string) => name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 
-export const getOrCreateVendor = async (name: string, req: AuthRequest, session?: mongoose.ClientSession, phoneNumber?: string) => {
-    const cleanName = name.trim().replace(/\s+/g, ' ');
+// Spaces, dashes, dots and brackets are formatting only: "0300-123 4567" and "03001234567" are one number.
+export const normalizeVendorPhone = (phone: string) => String(phone || '').trim().replace(/[\s\-().]/g, '');
+
+const findVendorByPhone = async (phone: string, req: AuthRequest, session?: mongoose.ClientSession) => {
+    const target = normalizeVendorPhone(phone);
+    if (!target) return null;
+    // Compared in code because older vendors were saved with formatting characters in the number.
+    const vendors = await Vendor.find({ ...buildTenantFilter(req.user!), phoneNumber: { $nin: ['', null] } }).session(session || null);
+    return vendors.find((vendor) => normalizeVendorPhone(vendor.phoneNumber || '') === target) || null;
+};
+
+interface VendorInput {
+    vendorId?: string;
+    name?: string;
+    phoneNumber?: string;
+}
+
+// A vendor picked from the list is used as is. Otherwise a new vendor is created, and the
+// phone number is required because it is what tells two vendors with the same name apart.
+export const resolveVendor = async (input: VendorInput, req: AuthRequest, session?: mongoose.ClientSession) => {
+    const tenant = buildTenantFilter(req.user!);
+    const cleanPhone = normalizeVendorPhone(input.phoneNumber || '');
+
+    if (input.vendorId) {
+        if (!mongoose.isValidObjectId(input.vendorId)) throw new Error('Vendor not found');
+        const vendor = await Vendor.findOne({ _id: input.vendorId, ...tenant }).session(session || null);
+        if (!vendor) throw new Error('Vendor not found');
+        // Older vendors were saved without a number; take the one supplied now.
+        if (!vendor.phoneNumber && cleanPhone) {
+            const owner = await findVendorByPhone(cleanPhone, req, session);
+            if (owner && !owner._id.equals(vendor._id)) throw new Error(`Phone ${cleanPhone} already belongs to vendor ${owner.name}`);
+            vendor.phoneNumber = cleanPhone;
+            await vendor.save({ session });
+        }
+        return vendor;
+    }
+
+    const cleanName = String(input.name || '').trim().replace(/\s+/g, ' ');
     if (!cleanName) throw new Error('Vendor name is required');
-    const cleanPhone = String(phoneNumber ?? '').trim();
-    const query = { normalizedName: normalizeVendorName(cleanName), ...buildTenantFilter(req.user!) };
-    // Only overwrite the saved phone when a new one is supplied, so blank inputs never wipe it.
-    const update = {
-        $setOnInsert: { name: cleanName, normalizedName: query.normalizedName, businessId: getTenantObjectId(req.user!) },
-        ...(cleanPhone ? { $set: { phoneNumber: cleanPhone } } : {}),
-    };
-    const vendor = await Vendor.findOneAndUpdate(query, update, { new: true, upsert: true, session, setDefaultsOnInsert: true });
+    if (!cleanPhone) throw new Error('Phone number is required for a new vendor');
+    const owner = await findVendorByPhone(cleanPhone, req, session);
+    if (owner) throw new Error(`Phone ${cleanPhone} already belongs to vendor ${owner.name}. Select them from the vendor list.`);
+
+    const [vendor] = await Vendor.create([{
+        name: cleanName,
+        normalizedName: normalizeVendorName(cleanName),
+        phoneNumber: cleanPhone,
+        businessId: getTenantObjectId(req.user!),
+    }], { session });
     return vendor;
 };
 
@@ -35,14 +73,49 @@ export const listVendors = async (req: AuthRequest, res: Response) => {
 
 export const createVendor = async (req: AuthRequest, res: Response) => {
     try {
-        const vendor = await getOrCreateVendor(String(req.body.name || ''), req, undefined, String(req.body.phoneNumber || ''));
+        const vendor = await resolveVendor({ name: String(req.body.name || ''), phoneNumber: String(req.body.phoneNumber || '') }, req);
         return res.status(201).json(vendor);
     } catch (error: any) {
         return res.status(400).json({ message: error.message || 'Unable to create vendor' });
     }
 };
 
-export const getAvailableVendorStock = async (req: AuthRequest, res: Response) => {
+export const updateVendor = async (req: AuthRequest, res: Response) => {
+    const session = await mongoose.startSession();
+    try {
+        const tenant = buildTenantFilter(req.user!);
+        const cleanName = String(req.body.name || '').trim().replace(/\s+/g, ' ');
+        const cleanPhone = normalizeVendorPhone(String(req.body.phoneNumber || ''));
+        if (cleanName.length < 2) return res.status(400).json({ message: 'Vendor name must be at least 2 characters' });
+        if (!cleanPhone) return res.status(400).json({ message: 'Phone number is required' });
+        if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Vendor not found' });
+
+        let saved: unknown = null;
+        await session.withTransaction(async () => {
+            const vendor = await Vendor.findOne({ _id: req.params.id, ...tenant }).session(session);
+            if (!vendor) throw new Error('Vendor not found');
+            const owner = await findVendorByPhone(cleanPhone, req, session);
+            if (owner && !owner._id.equals(vendor._id)) throw new Error(`Phone ${cleanPhone} already belongs to vendor ${owner.name}`);
+
+            vendor.name = cleanName;
+            vendor.normalizedName = normalizeVendorName(cleanName);
+            vendor.phoneNumber = cleanPhone;
+            await vendor.save({ session });
+
+            // Orders and sales keep a copy of the vendor's name/phone, so keep them in step.
+            await PurchaseOrder.updateMany({ vendorId: vendor._id, ...tenant }, { $set: { vendorName: cleanName, vendorPhone: cleanPhone } }, { session });
+            await Transaction.updateMany({ vendorId: vendor._id, ...tenant }, { $set: { vendorName: cleanName } }, { session });
+            saved = vendor;
+        });
+        return res.json(saved);
+    } catch (error: any) {
+        return res.status(error.message === 'Vendor not found' ? 404 : 400).json({ message: error.message || 'Unable to update vendor' });
+    } finally {
+        await session.endSession();
+    }
+};
+
+export const getAvailableVendorStock =async (req: AuthRequest, res: Response) => {
     try {
         const tenant = buildTenantFilter(req.user!);
         const stocks = await VendorStock.find({ ...tenant, availableQuantity: { $gt: 0 } })

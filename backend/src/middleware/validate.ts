@@ -183,11 +183,12 @@ export const inventoryRequestDecisionSchema = Joi.object({
 });
 
 export const purchaseOrderSchema = Joi.object({
+    vendorId: Joi.string().trim().allow('').optional(),
     vendorName: Joi.string().trim().min(2).max(120).required(),
     vendorPhone: Joi.string().trim().max(40).allow('').optional(),
     vehicleNumber: Joi.string().trim().max(60).allow('').optional(),
     vehicleRent: Joi.number().min(0).required(),
-    labourCost: Joi.number().min(0).required(),
+    labourRate: Joi.number().min(0).required(),
     otherExpenses: Joi.number().min(0).optional(),
     commissionPercent: Joi.number().min(0).max(20).optional(),
     paymentStatus: Joi.string().valid('paid', 'unpaid').required(),

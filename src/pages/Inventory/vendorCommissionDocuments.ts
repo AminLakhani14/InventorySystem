@@ -37,7 +37,27 @@ export interface VendorExpenses {
     otherExpenses: number;
     totalExpenses: number;
     commissionPercent: number;
+    vehicleNumber?: string;
+    paymentStatus?: PaymentStatus;
+    orderCount?: number;
+    /** The day's purchase orders, one per gadi, with the costs booked on each. */
+    orders?: DayOrderExpenses[];
 }
+
+export interface DayOrderExpenses {
+    orderId: string;
+    orderNumber: string;
+    vehicleNumber: string;
+    vehicleRent: number;
+    labourCost: number;
+    otherExpenses: number;
+}
+
+/** Whether the vendor has been paid for the day's purchase orders — all, none or some of them. */
+export type PaymentStatus = 'paid' | 'unpaid' | 'partial';
+
+export const paymentStatusLabel = (status: PaymentStatus) =>
+    status === 'paid' ? 'Paid' : status === 'partial' ? 'Partly paid' : 'Unpaid';
 
 export interface SaleLine {
     saleId: string;
@@ -69,7 +89,7 @@ export interface VendorGroup {
     broughtQuantity: number;
     soldQuantity: number;
     salesValue: number;
-    /** Sales less the gadi's costs — the amount the commission is charged on. */
+    /** Sales less the gadi's costs. */
     totalAmount: number;
     commission: number;
     // Day expenses carried in from the vendor's purchase orders.
@@ -77,8 +97,13 @@ export interface VendorGroup {
     labourCost: number;
     otherExpenses: number;
     totalExpenses: number;
-    /** The rate set on the purchase order, charged once on the amount above. */
+    /** The rate set on the purchase order, charged once on the sales value. */
     commissionPercent: number;
+    /** Gadi number(s) from the day's purchase orders. */
+    vehicleNumber: string;
+    paymentStatus: PaymentStatus;
+    /** The day's purchase orders behind this vendor; 0 when only sales are on the sheet. */
+    orderCount: number;
 }
 
 /**
@@ -91,9 +116,9 @@ export const netPayableOf = (group: {
     commission: number;
 }) => group.totalAmount - group.commission;
 
-/** Commission as a share of the amount — a blended rate once a vendor has several vegetables. */
-export const percentOfAmount = (commission: number, totalAmount: number) =>
-    (totalAmount > 0 ? Math.round((commission / totalAmount) * 10000) / 100 : 0);
+/** Commission as a share of the sales value — a blended rate across several vendors. */
+export const percentOfAmount = (commission: number, salesValue: number) =>
+    (salesValue > 0 ? Math.round((commission / salesValue) * 10000) / 100 : 0);
 
 export const formatPercent = (value: number) => `${Number(value.toFixed(2))}%`;
 
@@ -246,8 +271,8 @@ const INVOICE_COLUMNS = [
 
 /**
  * What comes off a vendor's sales, in the order the mandi's own slip lists it. The commission
- * is charged on the sales less the gadi's costs; totalling these against the sales value gives
- * the same net either way, so the slip can show them as one column of deductions.
+ * is charged on the sales value and the gadi's costs come off alongside it, so the slip can show
+ * them as one column of deductions against the sales.
  */
 export const deductionRows = (group: VendorGroup, money: (value: number) => string) => [
     { urdu: 'کمیشن', english: `Commission (${formatPercent(group.commissionPercent)})`, value: money(group.commission) },
@@ -285,13 +310,14 @@ export const buildVendorInvoice = (group: VendorGroup, context: DocumentContext)
         { label: 'Phone', value: group.vendorPhone || '-' },
         { label: 'Order Number', value: number },
         { label: 'Date', value: displayDate(sheetDate) },
-        { label: 'Commission Rate', value: formatPercent(group.commissionPercent) },
+        { label: 'Gadi Number', value: group.vehicleNumber || '-' },
+        { label: 'Payment', value: paymentStatusLabel(group.paymentStatus) },
     ];
 
     // The slip the mandi actually writes stacks its deductions in one box — commission, gadi
     // rent, labour, M.T — totals them, and pays out what is left of the sales. The figures are
-    // the sheet's own: the gadi's costs come off the delivery once and the commission is worked
-    // out on what remains, so listing them side by side still lands on the same net.
+    // the sheet's own: the commission is worked out on the sales value and the gadi's costs come
+    // off the delivery once, so listing them side by side lands on the same net.
     const deductions = deductionRows(group, money);
     const deductionTotal = group.commission + group.totalExpenses;
 
@@ -559,7 +585,7 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
             ['Labour cost', money(group.labourCost)],
             ['Other expenses', money(group.otherExpenses)],
             [`Amount after expenses (${money(group.salesValue)} sales)`, money(group.totalAmount)],
-            [`Commission on it (${formatPercent(group.commissionPercent)})`, money(group.commission)],
+            [`Commission on sales value (${formatPercent(group.commissionPercent)})`, money(group.commission)],
         ];
         const expenseSummary = ['Net payable to vendor', money(netPayableOf(group))];
 
@@ -616,7 +642,7 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
         { label: 'Labour Cost', value: `- ${money(grand.labourCost)}` },
         { label: 'Other Expenses', value: `- ${money(grand.otherExpenses)}` },
         { label: 'Total Amount', value: money(grand.totalAmount) },
-        { label: `Total Commission (${formatPercent(percentOfAmount(grand.commission, grand.totalAmount))})`, value: `- ${money(grand.commission)}` },
+        { label: `Total Commission (${formatPercent(percentOfAmount(grand.commission, grand.salesValue))})`, value: `- ${money(grand.commission)}` },
         { label: 'Net Payable To Vendors', value: money(netPayableOf(grand)), strong: true },
     ];
 
@@ -648,7 +674,7 @@ export const buildDetailReport = (groups: VendorGroup[], context: DocumentContex
         `Total Sales Value: ${money(grand.salesValue)}`,
         `Expenses (gadi ${money(grand.vehicleRent)} + labour ${money(grand.labourCost)} + other ${money(grand.otherExpenses)}): -${money(grand.totalExpenses)}`,
         `Total Amount: ${money(grand.totalAmount)}`,
-        `Total Commission (${formatPercent(percentOfAmount(grand.commission, grand.totalAmount))}): -${money(grand.commission)}`,
+        `Total Commission (${formatPercent(percentOfAmount(grand.commission, grand.salesValue))}): -${money(grand.commission)}`,
         `Net Payable To Vendors: ${money(netPayableOf(grand))}`,
     ].join('\n');
 

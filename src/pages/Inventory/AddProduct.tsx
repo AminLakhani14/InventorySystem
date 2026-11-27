@@ -211,8 +211,9 @@ const AddProduct: React.FC = () => {
             purchasePrice: Number(formData.purchasePrice || 0),
             salePrice: Number(formData.salePrice || 0),
             price: Number(formData.salePrice || 0),
-            stock: parseInt(formData.stock),
-            minStock: parseInt(formData.minStock),
+            // Both are optional; a blank field is saved as 0.
+            stock: Math.max(0, parseInt(formData.stock || '0', 10) || 0),
+            minStock: Math.max(0, parseInt(formData.minStock || '0', 10) || 0),
             productUnitCode: selectedUnit.code,
             productUnit: selectedUnit.english,
             productUnitUrdu: selectedUnit.urdu,
@@ -374,7 +375,6 @@ const AddProduct: React.FC = () => {
                                         label="Initial Stock"
                                         name="stock"
                                         type="number"
-                                        required
                                         value={formData.stock}
                                         onChange={handleChange}
                                         helperText={`Stock will be shown as ${formData.stock || 0} ${selectedUnit.english} / ${selectedUnit.urdu}`}
@@ -387,7 +387,6 @@ const AddProduct: React.FC = () => {
                                         label="Minimum Stock Level"
                                         name="minStock"
                                         type="number"
-                                        required
                                         value={formData.minStock}
                                         onChange={handleChange}
                                         helperText="Alert dashboard when stock drops below this"

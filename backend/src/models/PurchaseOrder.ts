@@ -13,6 +13,8 @@ export interface IPurchaseOrder extends Document {
     vendorPhone?: string;
     vehicleNumber: string;
     vehicleRent: number;
+    // Labour is charged per bori/piece; labourCost is the order total (labourRate × total quantity).
+    labourRate?: number;
     labourCost: number;
     // Anything the delivery cost beyond gadi and labour — tolls, unloading, packing.
     otherExpenses: number;
@@ -43,6 +45,7 @@ const PurchaseOrderSchema = new Schema<IPurchaseOrder>(
         vendorPhone: { type: String, default: '', trim: true },
         vehicleNumber: { type: String, default: '', trim: true },
         vehicleRent: { type: Number, required: true, min: 0 },
+        labourRate: { type: Number, min: 0, default: 0 },
         labourCost: { type: Number, required: true, min: 0, default: 0 },
         otherExpenses: { type: Number, required: true, min: 0, default: 0 },
         commissionPercent: { type: Number, required: true, min: 0, max: 20, default: 0 },
